@@ -1,0 +1,8 @@
+node_modules/
+target/
+dist/
+.idea/
+backend/data/
+backend/uploads/
+cloudflared.exe
+*.log
