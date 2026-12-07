@@ -7,12 +7,30 @@ export const api = axios.create({
   baseURL: apiBase
 })
 
+function isAdminRequest(url) {
+  return typeof url === 'string' && url.includes('/api/admin')
+}
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('haomei_admin_token')
-  if (token) {
-    config.headers = config.headers || {}
-    config.headers.Authorization = `Bearer ${token}`
+  // 仅管理端接口携带 token，避免过期 token 影响公开的点餐/菜单接口
+  if (isAdminRequest(config.url)) {
+    const token = localStorage.getItem('haomei_admin_token')
+    if (token) {
+      config.headers = config.headers || {}
+      config.headers.Authorization = `Bearer ${token}`
+    }
   }
   return config
 })
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401 && isAdminRequest(error?.config?.url)) {
+      localStorage.removeItem('haomei_admin_token')
+      window.dispatchEvent(new Event('haomei:unauthorized'))
+    }
+    return Promise.reject(error)
+  }
+)
 

@@ -35,10 +35,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String token = auth.substring("Bearer ".length());
         if (!jwtService.validateToken(token)) {
-            response.setStatus(401);
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-            response.getWriter().write("{\"message\":\"Invalid token\"}");
+            // 公开接口忽略无效 token，避免本地残留的过期 token 导致点餐/菜单请求失败
+            if (isAdminApi(request)) {
+                response.setStatus(401);
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                response.getWriter().write("{\"message\":\"Invalid token\"}");
+                return;
+            }
+            filterChain.doFilter(request, response);
             return;
         }
 
@@ -47,6 +52,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         var authentication = new UsernamePasswordAuthenticationToken(username, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);
         filterChain.doFilter(request, response);
+    }
+
+    private boolean isAdminApi(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        return path.startsWith("/api/admin");
     }
 }
 

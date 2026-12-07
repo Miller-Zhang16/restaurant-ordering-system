@@ -4,5 +4,6 @@ dist/
 .idea/
 backend/data/
 backend/uploads/
+backend/application-local.yml
 cloudflared.exe
 *.log

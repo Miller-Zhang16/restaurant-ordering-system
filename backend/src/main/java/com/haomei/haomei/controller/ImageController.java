@@ -38,13 +38,18 @@ public class ImageController {
         }
 
         String contentType = Files.probeContentType(file);
-        MediaType mediaType = contentType != null ? MediaType.parseMediaType(contentType) : MediaType.IMAGE_JPEG;
+        if (contentType == null || !contentType.startsWith("image/")) {
+            // 只提供图片类型，避免历史遗留的其它文件被浏览器当页面执行
+            return ResponseEntity.notFound().build();
+        }
+        MediaType mediaType = MediaType.parseMediaType(contentType);
 
         InputStream is = Files.newInputStream(file);
         InputStreamResource resource = new InputStreamResource(is);
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + filename + "\"")
+                .header("X-Content-Type-Options", "nosniff")
                 .contentType(mediaType)
                 .body(resource);
     }

@@ -20,6 +20,9 @@ public class JwtService {
             @Value("${jwt.secret}") String secret,
             @Value("${jwt.ttlMs}") long ttlMs
     ) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException("JWT_SECRET 未配置：请设置环境变量 JWT_SECRET，或在 application-local.yml 中配置 jwt.secret");
+        }
         this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.ttlMs = ttlMs;
     }
