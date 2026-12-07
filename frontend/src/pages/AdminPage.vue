@@ -48,7 +48,10 @@
       <div class="grid" v-if="focusTable">
         <!-- 左：该桌订单 + 点单 -->
         <section class="panel">
-          <h2>桌号 {{ focusTable.tableNo }} — 订单</h2>
+          <h2 style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>桌号 {{ focusTable.tableNo }} — 订单</span>
+            <button class="danger small-btn" @click="regenerateTableToken">重置二维码</button>
+          </h2>
           <div v-if="tableOrders.length === 0" class="muted" style="margin:10px 0;">暂无订单</div>
           <div v-for="o in tableOrders" :key="o.id" class="order">
             <div class="order-top">
@@ -80,7 +83,7 @@
           <div class="order-dish-grid">
             <div v-for="d in store.adminDishes" :key="'od-'+d.id" class="order-dish-item">
               <span class="od-name">{{ d.name }}</span>
-              <span class="od-price">¥{{ d.price }}</span>
+              <span class="od-price">¥{{ dishDisplayPrice(d) }}</span>
               <button v-if="canOrderSmall(d)" @click="addToAdminCart(d.id, 'SMALL')">小份+</button>
               <button v-if="canOrderLarge(d)" @click="addToAdminCart(d.id, 'LARGE')">大份+</button>
             </div>
@@ -130,7 +133,12 @@
               </div>
               <div class="dish-info">
                 <div class="dish-title">{{ d.name }}</div>
-                <div class="dish-meta">¥{{ d.price }}　{{ categoryLabel(d.category) }}　{{ d.available ? '可用' : '停用' }}</div>
+                <div class="dish-meta">
+                  <span v-if="d.portionOption === 'SMALL_ONLY'">小份 ¥{{ d.price }}</span>
+                  <span v-else-if="d.portionOption === 'LARGE_ONLY'">大份 ¥{{ d.largePrice ?? '--' }}</span>
+                  <span v-else>小份 ¥{{ d.price }} / 大份 ¥{{ d.largePrice ?? '--' }}</span>
+                  　{{ categoryLabel(d.category) }}　{{ d.available ? '可用' : '停用' }}
+                </div>
               </div>
               <div class="dish-btns">
                 <button @click="toggleEditDish(d.id)">{{ editingDishId === d.id ? '收起' : '编辑' }}</button>
@@ -159,6 +167,10 @@
                   <option value="SMALL_ONLY">仅小份</option>
                   <option value="LARGE_ONLY">仅大份</option>
                 </select>
+              </div>
+              <div class="row" v-if="getEdit(d).portionOption !== 'SMALL_ONLY'">
+                <label>大份价格</label>
+                <input v-model.number="getEdit(d).largePrice" type="number" step="0.01" />
               </div>
               <div class="row">
                 <label>上传图片</label>
@@ -189,6 +201,10 @@
             <option value="SMALL_ONLY">仅小份</option>
             <option value="LARGE_ONLY">仅大份</option>
           </select>
+        </div>
+        <div class="row" v-if="create.portionOption !== 'SMALL_ONLY'">
+          <label>大份价格</label>
+          <input v-model.number="create.largePrice" type="number" step="0.01" />
         </div>
         <div class="row">
           <label>可用</label>
@@ -254,6 +270,7 @@ const create = reactive({
   name: '',
   description: '',
   price: 10.00,
+  largePrice: 15.00,
   portionOption: 'BOTH',
   available: true,
   category: 'RECOMMEND'
@@ -263,6 +280,7 @@ const createMsg = ref('')
 const createError = ref('')
 
 const adminCart = reactive({})
+let adminOrderKey = null
 const adminDiners = ref(1)
 const adminOrdering = ref(false)
 const adminOrderMsg = ref('')
@@ -275,6 +293,7 @@ function ensureEdit(d) {
     edit[d.id] = {
       description: d.description || '',
       price: d.price ?? 0,
+      largePrice: d.largePrice ?? null,
       available: d.available ?? true,
       category: d.category || 'RECOMMEND',
       portionOption: d.portionOption || 'BOTH'
@@ -300,7 +319,7 @@ async function doLogin() {
     await store.fetchAdminDishes()
     await store.fetchAdminOrders()
     await fetchTables()
-    store.connectRealtime()
+    store.connectRealtime('admin')
   } catch (e) {
     const status = e?.response?.status
     if (status === 401) error.value = '用户名或密码错误'
@@ -312,6 +331,7 @@ async function doLogin() {
 
 function logout() {
   localStorage.removeItem('haomei_admin_token')
+  store.disconnectRealtime()
   adminToken.value = ''
   store.adminDishes = []
   store.adminOrders = []
@@ -353,13 +373,27 @@ async function fetchTables() {
   }
 }
 
+async function regenerateTableToken() {
+  if (!focusTable.value) return
+  if (!window.confirm(`确定重置 ${focusTable.value.tableNo} 号桌的二维码？旧二维码将立即失效。`)) return
+  try {
+    const { data } = await api.post(`/api/admin/tables/${focusTable.value.tableNo}/regenerate-token`)
+    focusTable.value = data
+    await fetchTables()
+  } catch (e) {
+    error.value = e?.response?.data?.message || e?.message || '重置二维码失败'
+  }
+}
+
 async function selectTable(t) {
   focusTable.value = t
   adminOrderMsg.value = ''
   adminOrderError.value = ''
   try {
-    const { data } = await api.get(`/api/admin/orders/table/${t.tableNo}`)
-    tableOrders.value = (data || []).filter(o => ['WAIT_PAY','PENDING','COOKING'].includes(o.status))
+    const { data } = await api.get(`/api/admin/orders/table/${t.tableNo}`, {
+      params: { activeOnly: true, size: 100 }
+    })
+    tableOrders.value = data?.items || []
   } catch (e) {
     tableOrders.value = []
   }
@@ -372,6 +406,10 @@ function toggleEditDish(id) {
 function categoryLabel(c) {
   const map = { RECOMMEND: '推荐', HOT: '热菜', STAPLE: '主食', DESSERT: '甜品', DRINK: '饮品' }
   return map[c] || c || '--'
+}
+
+function dishDisplayPrice(d) {
+  return d.portionOption === 'LARGE_ONLY' ? (d.largePrice ?? '--') : d.price
 }
 
 function canOrderSmall(d) {
@@ -405,6 +443,9 @@ async function createDish() {
   if (!create.name.trim()) { createError.value = '名称不能为空'; return }
   if (!create.description.trim()) { createError.value = '描述不能为空'; return }
   if (!Number.isFinite(create.price) || create.price <= 0) { createError.value = '价格必须大于0'; return }
+  if (create.portionOption !== 'SMALL_ONLY' && (!Number.isFinite(create.largePrice) || create.largePrice <= 0)) {
+    createError.value = '大份价格必须大于0'; return
+  }
   if (store.adminDishes.some(d => d.name === create.name.trim())) {
     createError.value = `「${create.name.trim()}」已存在`; return
   }
@@ -412,11 +453,13 @@ async function createDish() {
   try {
     await api.post('/api/admin/dishes', {
       name: create.name.trim(), description: create.description.trim(),
-      price: Number(create.price), available: !!create.available, category: create.category, portionOption: create.portionOption
+      price: Number(create.price),
+      largePrice: create.portionOption === 'SMALL_ONLY' ? null : Number(create.largePrice),
+      available: !!create.available, category: create.category, portionOption: create.portionOption
     })
     await store.fetchAdminDishes()
     createMsg.value = `「${create.name.trim()}」创建成功`
-    create.name = ''; create.description = ''; create.price = 10; create.portionOption = 'BOTH'; create.available = true; create.category = 'RECOMMEND'
+    create.name = ''; create.description = ''; create.price = 10; create.largePrice = 15; create.portionOption = 'BOTH'; create.available = true; create.category = 'RECOMMEND'
     setTimeout(() => { showCreateModal.value = false; createMsg.value = '' }, 1200)
   } catch (e) {
     createError.value = e?.response?.data?.message || e?.message || '创建失败'
@@ -427,10 +470,14 @@ async function saveDish(dishId) {
   error.value = ''
   const d = store.adminDishes.find(x => x.id === dishId)
   if (!d) return
+  if (edit[dishId].portionOption !== 'SMALL_ONLY' && (!Number.isFinite(edit[dishId].largePrice) || edit[dishId].largePrice <= 0)) {
+    error.value = '大份价格必须大于0'; return
+  }
   try {
     await api.put(`/api/admin/dishes/${dishId}`, {
       name: d.name, description: edit[dishId].description,
       price: Number(edit[dishId].price),
+      largePrice: edit[dishId].portionOption === 'SMALL_ONLY' ? null : Number(edit[dishId].largePrice),
       available: !!edit[dishId].available,
       category: edit[dishId].category,
       portionOption: edit[dishId].portionOption || 'BOTH'
@@ -486,11 +533,21 @@ async function updateOrderStatus(orderId, status) {
 function addToAdminCart(dishId, portion) {
   const k = `${dishId}:${portion}`
   adminCart[k] = (adminCart[k] || 0) + 1
+  adminOrderKey = null
 }
 
 function removeFromAdminCart(k) {
   if (adminCart[k] > 1) adminCart[k]--
   else delete adminCart[k]
+  adminOrderKey = null
+}
+
+function newOrderKey() {
+  try {
+    return globalThis.crypto.randomUUID()
+  } catch (e) {
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  }
 }
 
 function adminCartLabel(k) {
@@ -511,6 +568,7 @@ async function submitAdminOrder() {
   if (!adminDiners.value || adminDiners.value < 1) { adminOrderError.value = '请填写人数'; return }
 
   adminOrdering.value = true
+  if (!adminOrderKey) adminOrderKey = newOrderKey()
   try {
     const { data: order } = await api.post('/api/orders', {
       tableToken: focusTable.value.token,
@@ -518,7 +576,10 @@ async function submitAdminOrder() {
       customerName: '后台点单',
       remark: '',
       items
+    }, {
+      headers: { 'Idempotency-Key': adminOrderKey }
     })
+    adminOrderKey = null
     Object.keys(adminCart).forEach(k => delete adminCart[k])
     adminOrderMsg.value = `订单 #${order.id} 已创建（¥${order.amount}）`
 
@@ -549,10 +610,15 @@ function formatTime(t) {
   try { return new Date(t).toLocaleString() } catch { return t || '--' }
 }
 
+function onUnauthorized() {
+  logout()
+}
+
 onMounted(async () => {
+  window.addEventListener('haomei:unauthorized', onUnauthorized)
   try {
-    store.connectRealtime()
     if (isAuthed.value) {
+      store.connectRealtime('admin')
       await store.fetchAdminDishes()
       await store.fetchAdminOrders()
       await fetchTables()
@@ -586,15 +652,16 @@ watch(
   { deep: true }
 )
 
-// 定时刷新桌台状态
+// 订单变化由 WebSocket 触发即时刷新；这里只保留 30 秒低频兜底
 let tableRefreshTimer = null
 onMounted(() => {
   tableRefreshTimer = setInterval(() => {
     if (isAuthed.value) fetchTables().catch(() => {})
-  }, 5000)
+  }, 30000)
 })
 import { onUnmounted } from 'vue'
 onUnmounted(() => {
+  window.removeEventListener('haomei:unauthorized', onUnauthorized)
   if (tableRefreshTimer) clearInterval(tableRefreshTimer)
   if (orderRefreshDebounce) clearTimeout(orderRefreshDebounce)
 })

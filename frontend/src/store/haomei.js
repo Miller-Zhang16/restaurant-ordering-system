@@ -1,6 +1,14 @@
 import { defineStore } from 'pinia'
 import { api } from '../services/api.js'
-import { connectHaomeiWs } from '../services/ws.js'
+import { connectHaomeiWs, disconnectHaomeiWs } from '../services/ws.js'
+
+function newCheckoutKey() {
+  try {
+    return globalThis.crypto.randomUUID()
+  } catch (e) {
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  }
+}
 
 function normalizeOrderUpdate(msg) {
   return {
@@ -43,10 +51,12 @@ export const useHaomeiStore = defineStore('haomei', {
 
     // cart key: `${dishId}:${portion}` -> qty
     cart: {},
+    checkoutKey: '',
     customerName: localStorage.getItem('haomei_customerName') || '',
     myOrders: [],
     adminOrders: [],
-    wsReady: false
+    wsReady: false,
+    wsMode: ''
   }),
   actions: {
     isActiveOrder(order) {
@@ -89,6 +99,7 @@ export const useHaomeiStore = defineStore('haomei', {
     addToCart(dishId, portion = 'SMALL') {
       const k = this.cartKey(dishId, portion)
       this.cart[k] = (this.cart[k] || 0) + 1
+      this.checkoutKey = ''
     },
 
     setCartQty(dishId, portion, qty) {
@@ -96,10 +107,12 @@ export const useHaomeiStore = defineStore('haomei', {
       const k = this.cartKey(dishId, portion)
       if (q <= 0) delete this.cart[k]
       else this.cart[k] = q
+      this.checkoutKey = ''
     },
 
     clearCart() {
       this.cart = {}
+      this.checkoutKey = ''
     },
 
     async fetchDishes() {
@@ -118,14 +131,16 @@ export const useHaomeiStore = defineStore('haomei', {
     },
 
     async fetchMyOrders() {
-      if (!this.tableNo) return
-      const { data } = await api.get('/api/orders', { params: { tableNo: this.tableNo } })
+      if (!this.tableToken) return
+      const { data } = await api.get('/api/orders', {
+        params: { tableToken: this.tableToken, activeOnly: true }
+      })
       this.myOrders = (data || []).filter(o => this.isActiveOrder(o))
     },
 
     async fetchAdminOrders() {
-      const { data } = await api.get('/api/admin/orders')
-      this.adminOrders = data || []
+      const { data } = await api.get('/api/admin/orders', { params: { page: 0, size: 50 } })
+      this.adminOrders = data?.items || []
     },
 
     async createOrderFromCart() {
@@ -139,6 +154,9 @@ export const useHaomeiStore = defineStore('haomei', {
 
       if (!items.length) throw new Error('购物车为空')
 
+      // 同一购物车内容复用同一个幂等键，网络重试不会重复下单
+      if (!this.checkoutKey) this.checkoutKey = newCheckoutKey()
+
       const payload = {
         tableToken: this.tableToken,
         diners: this.diners,
@@ -146,7 +164,9 @@ export const useHaomeiStore = defineStore('haomei', {
         remark: this.remark,
         items
       }
-      const { data } = await api.post('/api/orders', payload)
+      const { data } = await api.post('/api/orders', payload, {
+        headers: { 'Idempotency-Key': this.checkoutKey }
+      })
       this.upsertOrder(this.myOrders, data)
       return data
     },
@@ -166,19 +186,28 @@ export const useHaomeiStore = defineStore('haomei', {
     async payOrder(orderId, paymentMethod) {
       if (!paymentMethod) throw new Error('请选择付款方式')
       // 1) start pay (PAYING)
-      const { data: s } = await api.post(`/api/orders/${orderId}/pay/start`, { paymentMethod })
+      const { data: s } = await api.post(`/api/orders/${orderId}/pay/start`, {
+        tableToken: this.tableToken,
+        paymentMethod
+      })
       this.upsertOrder(this.myOrders, s)
       return s
     },
 
     async confirmPay(orderId, paymentAttemptId, success) {
-      const { data } = await api.post(`/api/orders/${orderId}/pay/confirm`, { paymentAttemptId, success })
+      const { data } = await api.post(`/api/orders/${orderId}/pay/confirm`, {
+        tableToken: this.tableToken,
+        paymentAttemptId,
+        success
+      })
       this.upsertOrder(this.myOrders, data)
       return data
     },
 
     async cancelPay(orderId) {
-      const { data } = await api.post(`/api/orders/${orderId}/pay/cancel`)
+      const { data } = await api.post(`/api/orders/${orderId}/pay/cancel`, null, {
+        params: { tableToken: this.tableToken }
+      })
       this.upsertOrder(this.myOrders, data)
       return data
     },
@@ -197,19 +226,29 @@ export const useHaomeiStore = defineStore('haomei', {
     applyMenuUpdate() {
       // 由于后端可能只推了变化信息，简单起见这里直接重拉菜单
       this.fetchDishes().catch(() => {})
-      this.fetchAdminDishes().catch(() => {})
+      if (this.wsMode === 'admin') {
+        this.fetchAdminDishes().catch(() => {})
+      }
     },
 
-    connectRealtime() {
-      if (this.wsReady) return
+    connectRealtime(mode = 'user') {
+      if (this.wsReady && this.wsMode === mode) return
+      if (this.wsReady) disconnectHaomeiWs()
+
+      const isAdmin = mode === 'admin'
+      const orderTopic = isAdmin
+        ? '/topic/admin/orders'
+        : (this.tableToken ? `/topic/tables/${this.tableToken}` : '')
 
       connectHaomeiWs({
+        orderTopic,
+        token: isAdmin ? (localStorage.getItem('haomei_admin_token') || '') : '',
         onOrder: (msg) => {
           // admin sees all
           this.upsertOrderUpdateMsg(this.adminOrders, msg)
 
           // user sees only same table
-          if (this.tableNo && msg.tableNo === this.tableNo) {
+          if (!isAdmin && this.tableNo && msg.tableNo === this.tableNo) {
             const order = normalizeOrderUpdate(msg)
             const idx = this.myOrders.findIndex(o => o.id === order.id)
             if (!this.isActiveOrder(order)) {
@@ -227,6 +266,13 @@ export const useHaomeiStore = defineStore('haomei', {
       })
 
       this.wsReady = true
+      this.wsMode = mode
+    },
+
+    disconnectRealtime() {
+      disconnectHaomeiWs()
+      this.wsReady = false
+      this.wsMode = ''
     }
   }
 })

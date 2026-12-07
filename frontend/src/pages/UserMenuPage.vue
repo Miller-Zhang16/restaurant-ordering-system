@@ -56,8 +56,8 @@
             </div>
             <div class="price">
               <template v-if="dish.portionOption === 'SMALL_ONLY'">小份 ¥ {{ dish.price }}</template>
-              <template v-else-if="dish.portionOption === 'LARGE_ONLY'">大份 ¥ {{ largePrice(dish.price) }}</template>
-              <template v-else>小份 ¥ {{ dish.price }} / 大份 ¥ {{ largePrice(dish.price) }}</template>
+              <template v-else-if="dish.portionOption === 'LARGE_ONLY'">大份 ¥ {{ largePrice(dish) }}</template>
+              <template v-else>小份 ¥ {{ dish.price }} / 大份 ¥ {{ largePrice(dish) }}</template>
             </div>
             <div class="portion">
               <button v-if="canOrderSmall(dish)" @click="store.addToCart(dish.id, 'SMALL')">小份 +1</button>
@@ -80,8 +80,8 @@
         </div>
       </div>
       <div class="actions">
-        <button class="primary" @click="pay" :disabled="paying.show">
-          {{ paying.show ? '支付处理中...' : '去付款' }}
+        <button class="primary" @click="pay" :disabled="paying.show || submitting">
+          {{ paying.show || submitting ? '支付处理中...' : '去付款' }}
         </button>
         <button @click="store.clearCart" v-if="Object.keys(store.cart).length">清空</button>
       </div>
@@ -173,16 +173,17 @@ const route = useRoute()
 
 const needDiners = computed(() => !store.diners)
 const paying = ref({ show: false, orderId: null, loading: false, error: '' })
+const submitting = ref(false)
 const payDone = ref({ show: false, orderId: null })
 const nowTick = ref(Date.now())
 const currentPayOrder = computed(() => store.myOrders.find(o => o.id === paying.value.orderId))
 let clockTimer = null
 let menuSyncTimer = null
 
-function largePrice(p) {
-  const n = Number(p)
+function largePrice(dish) {
+  const n = Number(dish?.largePrice)
   if (!Number.isFinite(n)) return '--'
-  return (n * 1.5).toFixed(2)
+  return n.toFixed(2)
 }
 
 function cartTitle(k) {
@@ -293,10 +294,11 @@ onMounted(async () => {
     nowTick.value = Date.now()
   }, 1000)
 
-  // 兜底同步：即使 WebSocket 异常，用户端也会定时拉取最新菜单
+  // WebSocket 为主；这里只做 30 秒低频兜底，避免高频轮询
   menuSyncTimer = setInterval(() => {
     store.fetchDishes().catch(() => {})
-  }, 2000)
+    store.fetchMyOrders().catch(() => {})
+  }, 30000)
 })
 
 onUnmounted(() => {
@@ -305,12 +307,16 @@ onUnmounted(() => {
 })
 
 async function pay() {
+  if (submitting.value || paying.value.show) return
   error.value = ''
+  submitting.value = true
   try {
     const order = await store.createOrderFromCart()
     paying.value = { show: true, orderId: order.id, loading: false, error: '' }
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '付款失败'
+  } finally {
+    submitting.value = false
   }
 }
 

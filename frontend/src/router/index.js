@@ -1,14 +1,26 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import UserMenuPage from '../pages/UserMenuPage.vue'
-import AdminPage from '../pages/AdminPage.vue'
-import ReceiptPage from '../pages/ReceiptPage.vue'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'user', component: UserMenuPage, meta: { title: '欢迎来到好美味' } },
-    { path: '/admin', name: 'admin', component: AdminPage, meta: { title: '好美味后台管理系统' } },
-    { path: '/receipt/:orderId', name: 'receipt', component: ReceiptPage, meta: { title: '好美味 · 订单小票' } }
+    {
+      path: '/',
+      name: 'user',
+      component: () => import('../pages/UserMenuPage.vue'),
+      meta: { title: '欢迎来到好美味' }
+    },
+    {
+      path: '/admin',
+      name: 'admin',
+      component: () => import('../pages/AdminPage.vue'),
+      meta: { title: '好美味后台管理系统' }
+    },
+    {
+      path: '/receipt/:orderId',
+      name: 'receipt',
+      component: () => import('../pages/ReceiptPage.vue'),
+      meta: { title: '好美味 · 订单小票' }
+    }
   ]
 })
 
@@ -17,4 +29,3 @@ router.afterEach((to) => {
 })
 
 export default router
-
