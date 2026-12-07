@@ -13,12 +13,14 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayOutputStream;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.List;
+import java.util.UUID;
 
 @Service
 public class TableSessionService {
@@ -47,42 +49,37 @@ public class TableSessionService {
                 .sorted(Comparator.comparingInt(TableSession::getTableNo))
                 .toList();
 
-        for (TableSession t : tables) {
-            String targetUrl = effectiveBase + "/?t=" + t.getToken();
-            t.setQrDataUrl(generateQrDataUrl(targetUrl));
-        }
-        repo.saveAll(tables);
-
+        // 二维码由地址实时生成，属于派生数据，不再写回数据库
         return tables.stream()
-                .map(t -> {
-                    String url = effectiveBase + "/?t=" + t.getToken();
-                    long activeOrderCount = orderRepository.countByTableNoAndStatusIn(
-                            t.getTableNo(),
-                            EnumSet.of(OrderStatus.WAIT_PAY, OrderStatus.PENDING, OrderStatus.COOKING)
-                    );
-                    boolean inUse = activeOrderCount > 0;
-                    return new TableSessionResponse(
-                            t.getTableNo(),
-                            t.getToken(),
-                            url,
-                            t.getQrDataUrl(),
-                            inUse,
-                            activeOrderCount,
-                            inUse ? "正在用餐" : "空闲"
-                    );
-                })
+                .map(t -> toResponse(t, effectiveBase))
                 .toList();
     }
 
-    /** 重新生成全部二维码（当 baseUrl 变更时调用） */
-    public void regenerateAllQrCodes(String frontendBaseUrl) {
-        String effectiveBase = resolveBaseUrl(frontendBaseUrl);
-        List<TableSession> tables = repo.findAll();
-        for (TableSession t : tables) {
-            String targetUrl = effectiveBase + "/?t=" + t.getToken();
-            t.setQrDataUrl(generateQrDataUrl(targetUrl));
-        }
-        repo.saveAll(tables);
+    @Transactional
+    public TableSessionResponse regenerateToken(Integer tableNo, String frontendBaseUrl) {
+        TableSession table = repo.findByTableNo(tableNo)
+                .orElseThrow(() -> new IllegalArgumentException("桌台不存在: " + tableNo));
+        table.setToken(UUID.randomUUID().toString().replace("-", ""));
+        TableSession saved = repo.save(table);
+        return toResponse(saved, resolveBaseUrl(frontendBaseUrl));
+    }
+
+    private TableSessionResponse toResponse(TableSession t, String effectiveBase) {
+        String url = effectiveBase + "/?t=" + t.getToken();
+        long activeOrderCount = orderRepository.countByTableNoAndStatusIn(
+                t.getTableNo(),
+                EnumSet.of(OrderStatus.WAIT_PAY, OrderStatus.PENDING, OrderStatus.COOKING)
+        );
+        boolean inUse = activeOrderCount > 0;
+        return new TableSessionResponse(
+                t.getTableNo(),
+                t.getToken(),
+                url,
+                generateQrDataUrl(url),
+                inUse,
+                activeOrderCount,
+                inUse ? "正在用餐" : "空闲"
+        );
     }
 
     private String resolveBaseUrl(String frontendBaseUrl) {

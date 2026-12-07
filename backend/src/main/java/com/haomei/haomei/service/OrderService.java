@@ -4,10 +4,14 @@ import com.haomei.haomei.dto.OrderCreateRequest;
 import com.haomei.haomei.dto.OrderItemCreateRequest;
 import com.haomei.haomei.dto.OrderItemResponse;
 import com.haomei.haomei.dto.OrderResponse;
+import com.haomei.haomei.dto.PageResponse;
+import com.haomei.haomei.dto.TableBillPayFailure;
+import com.haomei.haomei.dto.TableBillPayResult;
 import com.haomei.haomei.repository.DishRepository;
 import com.haomei.haomei.repository.OrderRepository;
 import com.haomei.haomei.repository.TableSessionRepository;
 import com.haomei.haomei.entity.Dish;
+import com.haomei.haomei.entity.DishPortionOption;
 import com.haomei.haomei.entity.Order;
 import com.haomei.haomei.entity.OrderItem;
 import com.haomei.haomei.entity.OrderStatus;
@@ -15,6 +19,9 @@ import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
 import com.haomei.haomei.service.websocket.OrderUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +33,19 @@ import java.util.stream.Collectors;
 
 @Service
 public class OrderService {
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final Set<OrderStatus> ACTIVE_STATUSES = Set.of(
+            OrderStatus.WAIT_PAY, OrderStatus.PENDING, OrderStatus.COOKING);
+
+    // 后台可执行的状态迁移；已完成/已取消为终态
+    private static final Map<OrderStatus, Set<OrderStatus>> ADMIN_TRANSITIONS = Map.of(
+            OrderStatus.WAIT_PAY, Set.of(OrderStatus.COMPLETED, OrderStatus.CANCELLED),
+            OrderStatus.PENDING, Set.of(OrderStatus.COOKING, OrderStatus.COMPLETED, OrderStatus.CANCELLED),
+            OrderStatus.COOKING, Set.of(OrderStatus.COMPLETED, OrderStatus.CANCELLED),
+            OrderStatus.COMPLETED, Set.of(),
+            OrderStatus.CANCELLED, Set.of()
+    );
+
     // 给控制器/其它服务复用（避免把私有方法暴露成public字段访问）
     public OrderResponse toResponseForController(Order order) {
         return toResponse(order);
@@ -35,16 +55,32 @@ public class OrderService {
     private final DishRepository dishRepository;
     private final TableSessionRepository tableSessionRepository;
     private final RealtimeNotificationService realtimeNotificationService;
+    private final OrderSettlementService orderSettlementService;
 
-    public OrderService(OrderRepository orderRepository, DishRepository dishRepository, TableSessionRepository tableSessionRepository, RealtimeNotificationService realtimeNotificationService) {
+    public OrderService(
+            OrderRepository orderRepository,
+            DishRepository dishRepository,
+            TableSessionRepository tableSessionRepository,
+            RealtimeNotificationService realtimeNotificationService,
+            OrderSettlementService orderSettlementService
+    ) {
         this.orderRepository = orderRepository;
         this.dishRepository = dishRepository;
         this.tableSessionRepository = tableSessionRepository;
         this.realtimeNotificationService = realtimeNotificationService;
+        this.orderSettlementService = orderSettlementService;
     }
 
     @Transactional
-    public OrderResponse createOrder(OrderCreateRequest req) {
+    public OrderResponse createOrder(OrderCreateRequest req, String idempotencyKey) {
+        String key = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
+        if (key != null) {
+            Optional<Order> existing = orderRepository.findByIdempotencyKey(key);
+            if (existing.isPresent()) {
+                return toResponse(existing.get());
+            }
+        }
+
         if (req.items() == null || req.items().isEmpty()) {
             throw new IllegalArgumentException("Order items cannot be empty");
         }
@@ -78,6 +114,7 @@ public class OrderService {
         order.setRemark(req.remark());
         order.setStatus(OrderStatus.WAIT_PAY);
         order.setCreatedAt(Instant.now());
+        order.setIdempotencyKey(key);
         order.setPaymentMethod("UNPAID");
         order.setPaid(false);
         order.setPaymentStatus(PaymentStatus.UNPAID);
@@ -89,7 +126,8 @@ public class OrderService {
             Dish dish = dishMap.get(itemReq.dishId());
             int qty = itemReq.quantity();
             Portion portion = parsePortion(itemReq.portion());
-            BigDecimal unitPrice = computeUnitPrice(dish.getPrice(), portion);
+            validatePortion(dish, portion);
+            BigDecimal unitPrice = computeUnitPrice(dish, portion);
             BigDecimal totalPrice = unitPrice.multiply(BigDecimal.valueOf(qty));
             amount = amount.add(totalPrice);
 
@@ -111,9 +149,16 @@ public class OrderService {
         return resp;
     }
 
+    @Transactional(readOnly = true)
+    public Integer resolveTableNo(String tableToken) {
+        return tableSessionRepository.findByToken(tableToken)
+                .orElseThrow(() -> new IllegalArgumentException("无效二维码/桌台token"))
+                .getTableNo();
+    }
+
     @Transactional
-    public OrderResponse startPay(Long id, String paymentMethod) {
-        Order order = orderRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+    public OrderResponse startPay(Long id, String paymentMethod, Integer expectedTableNo) {
+        Order order = requireOrderForTable(id, expectedTableNo);
         if (order.isPaid()) {
             return toResponse(order);
         }
@@ -140,8 +185,8 @@ public class OrderService {
     }
 
     @Transactional
-    public OrderResponse confirmPay(Long id, String paymentAttemptId, boolean success) {
-        Order order = orderRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+    public OrderResponse confirmPay(Long id, String paymentAttemptId, boolean success, Integer expectedTableNo) {
+        Order order = requireOrderForTable(id, expectedTableNo);
         if (order.isPaid()) return toResponse(order);
         if (order.getStatus() != OrderStatus.WAIT_PAY) throw new IllegalArgumentException("当前订单状态不可支付：" + order.getStatus());
         if (order.getPaymentStatus() != PaymentStatus.PAYING) {
@@ -186,7 +231,12 @@ public class OrderService {
 
     @Transactional
     public OrderResponse cancelPay(Long id) {
-        Order order = orderRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+        return cancelPay(id, null);
+    }
+
+    @Transactional
+    public OrderResponse cancelPay(Long id, Integer expectedTableNo) {
+        Order order = requireOrderForTable(id, expectedTableNo);
         if (order.isPaid()) return toResponse(order);
         if (order.getStatus() != OrderStatus.WAIT_PAY) throw new IllegalArgumentException("当前订单状态不可取消支付：" + order.getStatus());
         if (order.getPaymentExpiresAt() != null && Instant.now().isAfter(order.getPaymentExpiresAt())) {
@@ -205,19 +255,6 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> listOrdersForCustomer(String customerName, String statusOpt) {
-        if (statusOpt != null && !statusOpt.isBlank()) {
-            OrderStatus status = parseStatus(statusOpt);
-            return orderRepository.findByCustomerNameAndStatusOrderByCreatedAtDesc(customerName, status).stream()
-                    .map(this::toResponse)
-                    .toList();
-        }
-        return orderRepository.findByCustomerNameOrderByCreatedAtDesc(customerName).stream()
-                .map(this::toResponse)
-                .toList();
-    }
-
-    @Transactional(readOnly = true)
     public OrderResponse getReceipt(Long orderId, Integer tableNo) {
         Order order = orderRepository.findById(orderId).orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
         if (!Objects.equals(order.getTableNo(), tableNo)) {
@@ -227,85 +264,94 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> listOrdersForTable(Integer tableNo, String statusOpt) {
-        // 简化：直接全量拉取再过滤（10桌规模很小）；后续可加 Repository 方法优化
-        return orderRepository.findAll().stream()
-                .filter(o -> Objects.equals(o.getTableNo(), tableNo))
-                .filter(o -> statusOpt == null || statusOpt.isBlank() || o.getStatus() == parseStatus(statusOpt))
-                .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
-                .map(this::toResponse)
-                .toList();
+    public List<OrderResponse> listOrdersForTable(Integer tableNo, String statusOpt, boolean activeOnly) {
+        List<Order> orders;
+        if (activeOnly) {
+            orders = orderRepository.findByTableNoAndStatusInOrderByCreatedAtDesc(tableNo, ACTIVE_STATUSES);
+        } else if (statusOpt == null || statusOpt.isBlank()) {
+            orders = orderRepository.findByTableNoOrderByCreatedAtDesc(tableNo);
+        } else {
+            orders = orderRepository.findByTableNoAndStatusOrderByCreatedAtDesc(tableNo, parseStatus(statusOpt));
+        }
+        return orders.stream().map(this::toResponse).toList();
     }
 
     @Transactional(readOnly = true)
     public List<Order> listUnpaidWaitPayOrdersForTable(Integer tableNo) {
-        return orderRepository.findAll().stream()
-                .filter(o -> Objects.equals(o.getTableNo(), tableNo))
-                .filter(o -> o.getStatus() == OrderStatus.WAIT_PAY)
-                .filter(o -> !o.isPaid())
-                .filter(o -> o.getPaymentStatus() == PaymentStatus.UNPAID || o.getPaymentStatus() == PaymentStatus.FAILED)
-                .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
-                .toList();
+        // 只取未支付/支付失败的单，进行中的 PAYING 不会被批量结账
+        return orderRepository.findByTableNoAndStatusAndPaidFalseAndPaymentStatusInOrderByCreatedAtDesc(
+                tableNo,
+                OrderStatus.WAIT_PAY,
+                List.of(PaymentStatus.UNPAID, PaymentStatus.FAILED)
+        );
     }
 
-    @Transactional
-    public List<OrderResponse> settleTable(Integer tableNo, String paymentMethod, boolean success) {
+    public TableBillPayResult settleTable(Integer tableNo, String paymentMethod, boolean success) {
         List<Order> targets = listUnpaidWaitPayOrdersForTable(tableNo);
-        if (targets.isEmpty()) {
-            return List.of();
-        }
-        if (!success) {
-            // 模拟结账失败：把支付状态统一置为 FAILED（仍可再次结账）
-            for (Order o : targets) {
-                o.setPaymentStatus(PaymentStatus.FAILED);
-                o.setPaymentMethod(paymentMethod);
-                o.setPaid(false);
-                o.setPaymentAttemptId(null);
-                o.setPaymentStartedAt(null);
-                orderRepository.save(o);
-                OrderResponse resp = toResponse(o);
-                realtimeNotificationService.broadcastOrderUpdate(toWs(o, resp));
+        List<OrderResponse> settled = new ArrayList<>();
+        List<TableBillPayFailure> failed = new ArrayList<>();
+
+        // 每笔订单独立事务；单笔并发冲突或状态变化只记录为失败，不影响其它订单
+        for (Order target : targets) {
+            try {
+                Order saved = orderSettlementService.settleOne(target.getId(), paymentMethod, success);
+                OrderResponse resp = toResponse(saved);
+                realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
+                settled.add(resp);
+            } catch (RuntimeException ex) {
+                failed.add(new TableBillPayFailure(target.getId(),
+                        ex.getMessage() == null ? "结算失败" : ex.getMessage()));
             }
-            return targets.stream().map(this::toResponse).toList();
         }
-
-        // 模拟桌台合并结账成功：批量置为已支付并进入待制作
-        for (Order o : targets) {
-            o.setPaymentStatus(PaymentStatus.PAID);
-            o.setPaymentMethod(paymentMethod);
-            o.setPaid(true);
-            o.setStatus(OrderStatus.PENDING);
-            orderRepository.save(o);
-            OrderResponse resp = toResponse(o);
-            realtimeNotificationService.broadcastOrderUpdate(toWs(o, resp));
-        }
-        return targets.stream().map(this::toResponse).toList();
+        return new TableBillPayResult(settled, failed);
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> listOrdersByTableNo(Integer tableNo) {
-        return orderRepository.findByTableNoOrderByCreatedAtDesc(tableNo).stream()
-                .map(this::toResponse)
-                .toList();
+    public PageResponse<OrderResponse> listOrdersByTableNo(
+            Integer tableNo, String statusOpt, boolean activeOnly, int page, int size) {
+        Pageable pageable = pageRequest(page, size);
+        Page<Order> result;
+        if (activeOnly) {
+            result = orderRepository.findByTableNoAndStatusInOrderByCreatedAtDesc(
+                    tableNo, ACTIVE_STATUSES, pageable);
+        } else if (statusOpt == null || statusOpt.isBlank()) {
+            result = orderRepository.findByTableNoOrderByCreatedAtDesc(tableNo, pageable);
+        } else {
+            result = orderRepository.findByTableNoAndStatusOrderByCreatedAtDesc(
+                    tableNo, parseStatus(statusOpt), pageable);
+        }
+        return toPageResponse(result);
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> listOrdersForAdmin(String statusOpt) {
-        if (statusOpt != null && !statusOpt.isBlank()) {
-            OrderStatus status = parseStatus(statusOpt);
-            return orderRepository.findByStatusOrderByCreatedAtDesc(status).stream()
-                    .map(this::toResponse)
-                    .toList();
-        }
-        return orderRepository.findAll().stream()
-                .map(this::toResponse)
-                .toList();
+    public PageResponse<OrderResponse> listOrdersForAdmin(String statusOpt, int page, int size) {
+        Pageable pageable = pageRequest(page, size);
+        Page<Order> result = (statusOpt == null || statusOpt.isBlank())
+                ? orderRepository.findAllByOrderByCreatedAtDesc(pageable)
+                : orderRepository.findByStatusOrderByCreatedAtDesc(parseStatus(statusOpt), pageable);
+        return toPageResponse(result);
+    }
+
+    private Pageable pageRequest(int page, int size) {
+        return PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
+    }
+
+    private PageResponse<OrderResponse> toPageResponse(Page<Order> page) {
+        List<OrderResponse> items = page.getContent().stream().map(this::toResponse).toList();
+        return new PageResponse<>(items, page.getNumber(), page.getSize(), page.getTotalElements(), page.getTotalPages());
     }
 
     @Transactional
     public OrderResponse updateOrderStatus(Long id, String newStatus) {
         Order order = orderRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
         OrderStatus status = parseStatus(newStatus);
+        if (status == order.getStatus()) {
+            return toResponse(order);
+        }
+        Set<OrderStatus> allowed = ADMIN_TRANSITIONS.getOrDefault(order.getStatus(), Set.of());
+        if (!allowed.contains(status)) {
+            throw new IllegalArgumentException("不允许从 " + order.getStatus() + " 变更为 " + status);
+        }
         order.setStatus(status);
         Order saved = orderRepository.save(order);
 
@@ -353,6 +399,15 @@ public class OrderService {
         );
     }
 
+    private Order requireOrderForTable(Long id, Integer expectedTableNo) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+        if (expectedTableNo != null && !Objects.equals(order.getTableNo(), expectedTableNo)) {
+            throw new IllegalArgumentException("无权限操作该订单");
+        }
+        return order;
+    }
+
     private Portion parsePortion(String portion) {
         try {
             return Portion.valueOf(portion.trim().toUpperCase(Locale.ROOT));
@@ -361,12 +416,25 @@ public class OrderService {
         }
     }
 
-    private BigDecimal computeUnitPrice(BigDecimal base, Portion portion) {
-        if (base == null) return BigDecimal.ZERO;
-        if (portion == Portion.LARGE) {
-            return base.multiply(new BigDecimal("1.5"));
+    private void validatePortion(Dish dish, Portion portion) {
+        DishPortionOption option = dish.getPortionOption() == null ? DishPortionOption.BOTH : dish.getPortionOption();
+        if (portion == Portion.SMALL && option == DishPortionOption.LARGE_ONLY) {
+            throw new IllegalArgumentException("菜品「" + dish.getName() + "」仅支持大份");
         }
-        return base;
+        if (portion == Portion.LARGE && option == DishPortionOption.SMALL_ONLY) {
+            throw new IllegalArgumentException("菜品「" + dish.getName() + "」仅支持小份");
+        }
+    }
+
+    private BigDecimal computeUnitPrice(Dish dish, Portion portion) {
+        if (portion == Portion.LARGE) {
+            BigDecimal largePrice = dish.getLargePrice();
+            if (largePrice == null) {
+                throw new IllegalArgumentException("菜品「" + dish.getName() + "」未配置大份价格");
+            }
+            return largePrice;
+        }
+        return dish.getPrice() == null ? BigDecimal.ZERO : dish.getPrice();
     }
 
     private OrderUpdateMessage toWs(Order saved, OrderResponse resp) {

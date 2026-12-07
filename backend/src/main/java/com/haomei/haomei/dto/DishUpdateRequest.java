@@ -9,6 +9,7 @@ public record DishUpdateRequest(
         @NotNull String name,
         String description,
         @NotNull @Positive BigDecimal price,
+        @Positive BigDecimal largePrice,
         @NotNull Boolean available,
         @NotNull String category,
         String portionOption

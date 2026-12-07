@@ -2,11 +2,10 @@ package com.haomei.haomei.controller.admin;
 
 import com.haomei.haomei.dto.OrderResponse;
 import com.haomei.haomei.dto.OrderStatusUpdateRequest;
+import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.service.OrderService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/admin/orders")
@@ -19,13 +18,23 @@ public class AdminOrderController {
     }
 
     @GetMapping
-    public List<OrderResponse> list(@RequestParam(required = false) String status) {
-        return orderService.listOrdersForAdmin(status);
+    public PageResponse<OrderResponse> list(
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return orderService.listOrdersForAdmin(status, page, size);
     }
 
     @GetMapping("/table/{tableNo}")
-    public List<OrderResponse> listByTable(@PathVariable Integer tableNo) {
-        return orderService.listOrdersByTableNo(tableNo);
+    public PageResponse<OrderResponse> listByTable(
+            @PathVariable Integer tableNo,
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "false") boolean activeOnly,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return orderService.listOrdersByTableNo(tableNo, status, activeOnly, page, size);
     }
 
     @PatchMapping("/{id}/status")

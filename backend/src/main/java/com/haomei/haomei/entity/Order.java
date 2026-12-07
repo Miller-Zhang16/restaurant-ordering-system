@@ -52,6 +52,12 @@ public class Order {
     @Column(nullable = false)
     private Instant createdAt;
 
+    @Column(name = "idempotency_key")
+    private String idempotencyKey;
+
+    @Version
+    private Long version;
+
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<OrderItem> items = new ArrayList<>();
 
@@ -161,6 +167,14 @@ public class Order {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
     }
 
     public List<OrderItem> getItems() {

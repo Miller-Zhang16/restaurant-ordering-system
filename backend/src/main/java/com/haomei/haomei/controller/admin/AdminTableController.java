@@ -3,6 +3,8 @@ package com.haomei.haomei.controller.admin;
 import com.haomei.haomei.dto.TableSessionResponse;
 import com.haomei.haomei.service.TableSessionService;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,6 +24,14 @@ public class AdminTableController {
     @GetMapping
     public List<TableSessionResponse> list(@RequestParam(required = false) String baseUrl) {
         return tableSessionService.listAll(baseUrl);
+    }
+
+    @PostMapping("/{tableNo}/regenerate-token")
+    public TableSessionResponse regenerateToken(
+            @PathVariable Integer tableNo,
+            @RequestParam(required = false) String baseUrl
+    ) {
+        return tableSessionService.regenerateToken(tableNo, baseUrl);
     }
 }
 

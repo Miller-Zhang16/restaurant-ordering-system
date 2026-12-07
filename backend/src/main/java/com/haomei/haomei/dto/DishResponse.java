@@ -7,6 +7,7 @@ public record DishResponse(
         String name,
         String description,
         BigDecimal price,
+        BigDecimal largePrice,
         Boolean available,
         String category,
         String portionOption,

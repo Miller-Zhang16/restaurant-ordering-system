@@ -20,6 +20,9 @@ public class Dish {
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal price;
 
+    @Column(precision = 19, scale = 2)
+    private BigDecimal largePrice;
+
     @Column(nullable = false)
     private boolean available;
 
@@ -58,6 +61,14 @@ public class Dish {
 
     public void setPrice(BigDecimal price) {
         this.price = price;
+    }
+
+    public BigDecimal getLargePrice() {
+        return largePrice;
+    }
+
+    public void setLargePrice(BigDecimal largePrice) {
+        this.largePrice = largePrice;
     }
 
     public boolean isAvailable() {

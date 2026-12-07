@@ -1,0 +1,51 @@
+package com.haomei.haomei.service;
+
+import com.haomei.haomei.entity.Order;
+import com.haomei.haomei.entity.OrderStatus;
+import com.haomei.haomei.entity.PaymentStatus;
+import com.haomei.haomei.repository.OrderRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class OrderSettlementService {
+
+    private final OrderRepository orderRepository;
+
+    public OrderSettlementService(OrderRepository orderRepository) {
+        this.orderRepository = orderRepository;
+    }
+
+    /**
+     * 单笔结算使用独立事务：某笔订单并发冲突/状态变化只影响该笔，不影响其它订单。
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Order settleOne(Long id, String paymentMethod, boolean success) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+        if (order.isPaid()) {
+            throw new IllegalStateException("订单已支付");
+        }
+        if (order.getStatus() != OrderStatus.WAIT_PAY) {
+            throw new IllegalStateException("订单状态已变化：" + order.getStatus());
+        }
+        if (order.getPaymentStatus() != PaymentStatus.UNPAID
+                && order.getPaymentStatus() != PaymentStatus.FAILED) {
+            throw new IllegalStateException("订单正在支付中，已跳过");
+        }
+
+        if (success) {
+            order.setPaymentStatus(PaymentStatus.PAID);
+            order.setPaid(true);
+            order.setStatus(OrderStatus.PENDING);
+        } else {
+            order.setPaymentStatus(PaymentStatus.FAILED);
+            order.setPaid(false);
+        }
+        order.setPaymentMethod(paymentMethod);
+        order.setPaymentAttemptId(null);
+        order.setPaymentStartedAt(null);
+        return orderRepository.save(order);
+    }
+}

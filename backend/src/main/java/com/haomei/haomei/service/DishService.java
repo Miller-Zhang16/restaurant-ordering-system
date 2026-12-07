@@ -11,6 +11,7 @@ import com.haomei.haomei.service.websocket.MenuUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -65,7 +66,9 @@ public class DishService {
         dish.setPrice(req.price());
         dish.setAvailable(req.available());
         dish.setCategory(parseCategory(req.category()));
-        dish.setPortionOption(parsePortionOption(req.portionOption()));
+        DishPortionOption portionOption = parsePortionOption(req.portionOption());
+        dish.setPortionOption(portionOption);
+        dish.setLargePrice(resolveLargePrice(portionOption, req.largePrice()));
         dish.setImageFilename(null);
 
         Dish saved = dishRepository.save(dish);
@@ -82,7 +85,9 @@ public class DishService {
         dish.setPrice(req.price());
         dish.setAvailable(req.available());
         dish.setCategory(parseCategory(req.category()));
-        dish.setPortionOption(parsePortionOption(req.portionOption()));
+        DishPortionOption portionOption = parsePortionOption(req.portionOption());
+        dish.setPortionOption(portionOption);
+        dish.setLargePrice(resolveLargePrice(portionOption, req.largePrice()));
 
         Dish saved = dishRepository.save(dish);
         DishResponse resp = toResponse(saved);
@@ -102,6 +107,7 @@ public class DishService {
                 dish.getName(),
                 dish.getDescription(),
                 dish.getPrice(),
+                dish.getLargePrice(),
                 dish.isAvailable(),
                 dish.getCategory().name(),
                 dish.getPortionOption() == null ? DishPortionOption.BOTH.name() : dish.getPortionOption().name(),
@@ -115,6 +121,16 @@ public class DishService {
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid category: " + category);
         }
+    }
+
+    private BigDecimal resolveLargePrice(DishPortionOption portionOption, BigDecimal largePrice) {
+        if (portionOption == DishPortionOption.SMALL_ONLY) {
+            return null;
+        }
+        if (largePrice == null || largePrice.signum() <= 0) {
+            throw new IllegalArgumentException("该菜品支持大份，请填写有效的大份价格");
+        }
+        return largePrice;
     }
 
     private DishPortionOption parsePortionOption(String portionOption) {

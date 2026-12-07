@@ -16,10 +16,6 @@ public class TableSession {
     @Column(nullable = false, unique = true)
     private String token;
 
-    @Lob
-    @Column(name = "qr_data_url", columnDefinition = "TEXT")
-    private String qrDataUrl;
-
     public Long getId() {
         return id;
     }
@@ -38,14 +34,6 @@ public class TableSession {
 
     public void setToken(String token) {
         this.token = token;
-    }
-
-    public String getQrDataUrl() {
-        return qrDataUrl;
-    }
-
-    public void setQrDataUrl(String qrDataUrl) {
-        this.qrDataUrl = qrDataUrl;
     }
 }
 
