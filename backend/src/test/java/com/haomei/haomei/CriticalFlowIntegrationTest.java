@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -19,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -161,6 +164,152 @@ class CriticalFlowIntegrationTest {
                 .andExpect(status().isOk());
     }
 
+    @Test
+    @DisplayName("支付完整链路：开始支付并确认成功")
+    void paymentSuccessFlow() throws Exception {
+        String tableToken = tableToken(6);
+        long orderId = createOrder(tableToken, "it-pay-success");
+
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        JsonNode confirmed = confirmPay(orderId, tableToken, attemptId, true);
+
+        assertTrue(confirmed.get("paid").asBoolean());
+        assertEquals("PENDING", confirmed.get("status").asText());
+        assertEquals("PAID", confirmed.get("paymentStatus").asText());
+    }
+
+    @Test
+    @DisplayName("支付失败后订单保持待支付")
+    void paymentFailureFlow() throws Exception {
+        String tableToken = tableToken(7);
+        long orderId = createOrder(tableToken, "it-pay-failure");
+
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        JsonNode confirmed = confirmPay(orderId, tableToken, attemptId, false);
+
+        assertEquals(false, confirmed.get("paid").asBoolean());
+        assertEquals("WAIT_PAY", confirmed.get("status").asText());
+        assertEquals("FAILED", confirmed.get("paymentStatus").asText());
+    }
+
+    @Test
+    @DisplayName("桌台合并结账返回逐单结果")
+    void tableBillPaySettlesAllOrders() throws Exception {
+        String tableToken = tableToken(8);
+        createOrder(tableToken, "it-bill-1");
+        createOrder(tableToken, "it-bill-2");
+
+        String body = mvc.perform(post("/api/tables/bill/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tableToken\":\"" + tableToken + "\",\"paymentMethod\":\"CASH\",\"success\":true}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode result = objectMapper.readTree(body);
+
+        assertEquals(2, result.get("settledCount").asInt());
+        assertEquals(0, result.get("failedCount").asInt());
+        assertEquals(2, result.get("settled").size());
+    }
+
+    @Test
+    @DisplayName("后台订单接口按页返回")
+    void adminOrderPagination() throws Exception {
+        createOrder(tableToken(9), "it-pagination");
+
+        String body = mvc.perform(get("/api/admin/orders?page=0&size=2")
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode page = objectMapper.readTree(body);
+
+        assertEquals(2, page.get("size").asInt());
+        assertTrue(page.get("items").size() <= 2);
+        assertTrue(page.get("total").asLong() > 0);
+    }
+
+    @Test
+    @DisplayName("非仅小份菜品必须提供大份价格")
+    void dishValidationRequiresLargePrice() throws Exception {
+        String token = adminToken();
+
+        mvc.perform(post("/api/admin/dishes")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"测试菜\",\"price\":10,\"available\":true,\"category\":\"HOT\",\"portionOption\":\"BOTH\"}"))
+                .andExpect(status().isBadRequest());
+
+        String body = mvc.perform(post("/api/admin/dishes")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"仅小份测试菜\",\"price\":10,\"largePrice\":99,\"available\":true,\"category\":\"HOT\",\"portionOption\":\"SMALL_ONLY\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        assertTrue(objectMapper.readTree(body).get("largePrice").isNull());
+    }
+
+    @Test
+    @DisplayName("伪造图片上传被拒绝")
+    void uploadRejectsNonImage() throws Exception {
+        MockMultipartFile fake = new MockMultipartFile(
+                "file", "fake.jpg", "image/jpeg", "<html>not an image</html>".getBytes(StandardCharsets.UTF_8));
+
+        mvc.perform(multipart("/api/admin/dishes/" + firstDishId() + "/image")
+                        .file(fake)
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("CORS 拒绝非白名单来源")
+    void corsRejectsUnknownOrigin() throws Exception {
+        mvc.perform(options("/api/dishes")
+                        .header("Origin", "http://evil.example")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(options("/api/dishes")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isOk());
+    }
+
+    private JsonNode startPay(long orderId, String tableToken) throws Exception {
+        String body = mvc.perform(post("/api/orders/" + orderId + "/pay/start")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tableToken\":\"" + tableToken + "\",\"paymentMethod\":\"WECHAT\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
+    private JsonNode confirmPay(long orderId, String tableToken, String attemptId, boolean success) throws Exception {
+        String body = mvc.perform(post("/api/orders/" + orderId + "/pay/confirm")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tableToken\":\"" + tableToken + "\",\"paymentAttemptId\":\"" + attemptId
+                                + "\",\"success\":" + success + "}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
+    private long firstDishId() throws Exception {
+        return objectMapper.readTree(
+                        mvc.perform(get("/api/dishes")).andReturn().getResponse()
+                                .getContentAsString(StandardCharsets.UTF_8))
+                .get(0).get("id").asLong();
+    }
+
     private String adminToken() throws Exception {
         String body = mvc.perform(post("/api/admin/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -203,10 +352,7 @@ class CriticalFlowIntegrationTest {
     }
 
     private String orderBody(String tableToken) throws Exception {
-        long dishId = objectMapper.readTree(
-                        mvc.perform(get("/api/dishes")).andReturn().getResponse()
-                                .getContentAsString(StandardCharsets.UTF_8))
-                .get(0).get("id").asLong();
+        long dishId = firstDishId();
         return objectMapper.writeValueAsString(Map.of(
                 "tableToken", tableToken,
                 "diners", 2,
