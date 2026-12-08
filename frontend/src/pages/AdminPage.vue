@@ -26,6 +26,7 @@
     <div v-else>
       <div class="admin-head">
         <button class="theme-toggle" @click="toggleTheme">{{ themeButtonText }}</button>
+        <RouterLink to="/admin/orders" class="switch-link">订单历史</RouterLink>
         <RouterLink to="/" class="switch-link">切换到用户端</RouterLink>
         <button class="danger" @click="logout">退出登录</button>
       </div>

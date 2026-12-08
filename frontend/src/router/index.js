@@ -16,6 +16,12 @@ const router = createRouter({
       meta: { title: '好美味后台管理系统' }
     },
     {
+      path: '/admin/orders',
+      name: 'admin-orders',
+      component: () => import('../pages/AdminOrdersPage.vue'),
+      meta: { title: '好美味 · 订单历史' }
+    },
+    {
       path: '/receipt/:orderId',
       name: 'receipt',
       component: () => import('../pages/ReceiptPage.vue'),
