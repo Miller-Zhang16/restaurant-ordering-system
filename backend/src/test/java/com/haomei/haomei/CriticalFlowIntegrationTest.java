@@ -455,6 +455,34 @@ class CriticalFlowIntegrationTest {
                 .compareTo(revenueAfter.divide(BigDecimal.valueOf(paidAfter), 2, RoundingMode.HALF_UP)));
     }
 
+    @Test
+    @DisplayName("区间统计返回每日趋势与汇总")
+    void rangeStatsReturnsDailyTrend() throws Exception {
+        String token = adminToken();
+        LocalDate today = LocalDate.now();
+
+        String body = mvc.perform(get("/api/admin/stats/range")
+                        .param("from", today.minusDays(6).toString())
+                        .param("to", today.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode stats = objectMapper.readTree(body);
+
+        assertEquals(7, stats.get("daily").size());
+        assertEquals(today.toString(), stats.get("to").asText());
+        assertTrue(stats.get("totalOrders").asLong() >= stats.get("paidOrders").asLong());
+
+        // 结束日期早于开始日期返回 400
+        mvc.perform(get("/api/admin/stats/range")
+                        .param("from", today.toString())
+                        .param("to", today.minusDays(1).toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+    }
+
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
         String body = mvc.perform(post("/api/orders/" + orderId + "/pay/start")
                         .contentType(MediaType.APPLICATION_JSON)

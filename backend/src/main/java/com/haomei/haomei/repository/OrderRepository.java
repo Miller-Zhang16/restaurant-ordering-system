@@ -47,6 +47,8 @@ public interface OrderRepository extends JpaRepository<Order, Long>, JpaSpecific
 
     long countByCreatedAtGreaterThanEqualAndCreatedAtLessThan(Instant start, Instant end);
 
+    List<Order> findByCreatedAtGreaterThanEqualAndCreatedAtLessThan(Instant start, Instant end);
+
     Page<Order> findByTableNoOrderByCreatedAtDesc(Integer tableNo, Pageable pageable);
 
     Page<Order> findByTableNoAndStatusOrderByCreatedAtDesc(Integer tableNo, OrderStatus status, Pageable pageable);

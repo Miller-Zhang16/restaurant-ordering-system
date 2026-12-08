@@ -54,6 +54,40 @@
         </div>
       </section>
 
+      <!-- 经营趋势 -->
+      <section class="panel" style="margin-bottom:12px;">
+        <div class="section-head">
+          <h2>经营趋势</h2>
+          <div class="range-actions">
+            <input v-model="rangeFrom" type="date" class="range-input" />
+            <span class="date-sep">至</span>
+            <input v-model="rangeTo" type="date" class="range-input" />
+            <button class="primary small-btn" @click="fetchRangeStats" :disabled="rangeLoading">查询</button>
+          </div>
+        </div>
+        <div class="range-summary" v-if="rangeStats">
+          <span>区间营业额 <b>¥ {{ rangeStats.revenue }}</b></span>
+          <span>已支付 <b>{{ rangeStats.paidOrders }}</b> 单</span>
+          <span>总订单 <b>{{ rangeStats.totalOrders }}</b> 单</span>
+          <span>客单价 <b>¥ {{ rangeStats.averageOrderValue }}</b></span>
+        </div>
+        <div class="trend-chart" v-if="rangeStats?.daily?.length">
+          <div
+            v-for="p in rangeStats.daily"
+            :key="p.date"
+            class="trend-col"
+            :title="`${p.date} 营业额 ¥${p.revenue} / 已支付 ${p.paidOrders} 单`"
+          >
+            <div class="trend-bar-wrap">
+              <div class="trend-bar" :style="{ height: barHeight(p) }"></div>
+            </div>
+            <div class="trend-value">¥{{ p.revenue }}</div>
+            <div class="trend-date">{{ shortDate(p.date) }}</div>
+          </div>
+        </div>
+        <div v-else-if="rangeLoading" class="muted" style="margin-top:10px;">加载中...</div>
+      </section>
+
       <!-- 10桌状态总览 -->
       <section class="panel" style="margin-bottom:12px;">
         <h2>桌台状态</h2>
@@ -312,6 +346,28 @@ const adminOrderError = ref('')
 
 const payQr = reactive({ show: false, orderId: null, amount: null, qrDataUrl: '' })
 const todayStats = ref(null)
+const rangeStats = ref(null)
+const rangeLoading = ref(false)
+
+function isoDate(date) {
+  const tz = date.getTimezoneOffset() * 60000
+  return new Date(date.getTime() - tz).toISOString().slice(0, 10)
+}
+
+const rangeTo = ref(isoDate(new Date()))
+const rangeFrom = ref(isoDate(new Date(Date.now() - 6 * 24 * 3600 * 1000)))
+
+function shortDate(value) {
+  return value ? value.slice(5) : ''
+}
+
+function barHeight(point) {
+  const daily = rangeStats.value?.daily || []
+  const max = Math.max(...daily.map(p => Number(p.revenue) || 0), 0)
+  if (!max) return '2px'
+  const height = Math.round((Number(point.revenue) || 0) / max * 100)
+  return `${Math.max(height, 2)}%`
+}
 
 function ensureEdit(d) {
   if (!edit[d.id]) {
@@ -345,6 +401,7 @@ async function doLogin() {
     await store.fetchAdminOrders()
     await fetchTables()
     await fetchTodayStats()
+    await fetchRangeStats()
     store.connectRealtime('admin')
   } catch (e) {
     const status = e?.response?.status
@@ -382,6 +439,21 @@ async function fetchTodayStats() {
     todayStats.value = data
   } catch (e) {
     // 统计失败不影响主流程
+  }
+}
+
+async function fetchRangeStats() {
+  if (!rangeFrom.value || !rangeTo.value) return
+  rangeLoading.value = true
+  try {
+    const { data } = await api.get('/api/admin/stats/range', {
+      params: { from: rangeFrom.value, to: rangeTo.value }
+    })
+    rangeStats.value = data
+  } catch (e) {
+    // 统计失败不影响主流程
+  } finally {
+    rangeLoading.value = false
   }
 }
 
@@ -660,6 +732,7 @@ onMounted(async () => {
       await store.fetchAdminOrders()
       await fetchTables()
       await fetchTodayStats()
+    await fetchRangeStats()
     }
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '加载失败'
@@ -677,6 +750,7 @@ watch(
     orderRefreshDebounce = setTimeout(async () => {
       await fetchTables()
       await fetchTodayStats()
+    await fetchRangeStats()
       if (focusTable.value) {
         const updated = tables.value.find(t => t.tableNo === focusTable.value.tableNo)
         if (updated && !updated.inUse) {
@@ -698,6 +772,7 @@ onMounted(() => {
     if (isAuthed.value) {
       fetchTables().catch(() => {})
       fetchTodayStats()
+      fetchRangeStats()
     }
   }, 30000)
 })
@@ -772,6 +847,32 @@ onUnmounted(() => {
 }
 .stat-label { font-size: 12px; color: #64748b; }
 .stat-value { margin-top: 6px; font-size: 20px; font-weight: 800; color: #0f172a; }
+
+.range-actions { display: flex; align-items: center; gap: 8px; }
+.range-input {
+  border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 10px;
+  font-size: 13px; background: #fff; color: #0f172a;
+}
+.date-sep { font-size: 12px; color: #64748b; }
+.range-summary {
+  display: flex; flex-wrap: wrap; gap: 16px; margin-top: 6px;
+  font-size: 13px; color: #475569;
+}
+.range-summary b { color: #0f172a; }
+.trend-chart { display: flex; align-items: flex-end; gap: 8px; height: 170px; margin-top: 14px; }
+.trend-col {
+  flex: 1; min-width: 0; height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+}
+.trend-bar-wrap { flex: 1; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.trend-bar {
+  width: 60%; max-width: 46px; min-height: 2px;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(180deg, #6366f1 0%, #818cf8 100%);
+  transition: height 0.3s ease;
+}
+.trend-value { margin-top: 6px; font-size: 11px; color: #334155; white-space: nowrap; }
+.trend-date { margin-top: 2px; font-size: 11px; color: #94a3b8; }
 
 .status-overview { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
 .status-card {
@@ -1001,5 +1102,11 @@ button.danger { border-color: #ef4444; color: #ef4444; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .status-overview { grid-template-columns: repeat(2, 1fr); }
   .order-dish-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  .range-actions { flex-wrap: wrap; }
+  .trend-value { display: none; }
+  .trend-chart { height: 130px; gap: 4px; }
 }
 </style>

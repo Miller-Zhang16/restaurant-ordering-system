@@ -58,6 +58,28 @@ test('顾客扫码点单支付后，后台可查看并完成订单', async ({ pa
   await expect(orderCard).toBeHidden()
 })
 
+test('后台首页展示今日经营与趋势统计', async ({ page }) => {
+  const statsResponse = page.waitForResponse(
+    (r) => r.url().includes('/api/admin/stats/today') && r.request().method() === 'GET'
+  )
+  const rangeResponse = page.waitForResponse(
+    (r) => r.url().includes('/api/admin/stats/range') && r.request().method() === 'GET'
+  )
+
+  await loginAsAdmin(page)
+
+  await expect(page.getByText('今日经营')).toBeVisible()
+  await expect(page.getByText('营业额', { exact: true })).toBeVisible()
+  await expect(page.getByText('已支付订单', { exact: true })).toBeVisible()
+  await expect(page.getByText('客单价', { exact: true })).toBeVisible()
+
+  await expect(page.getByText('经营趋势')).toBeVisible()
+  await expect(page.locator('.trend-chart .trend-col')).toHaveCount(7)
+
+  expect((await statsResponse).status()).toBe(200)
+  expect((await rangeResponse).status()).toBe(200)
+})
+
 test('后台订单历史页可筛选查看', async ({ page }) => {
   await loginAsAdmin(page)
   await page.getByRole('link', { name: '订单历史' }).click()
