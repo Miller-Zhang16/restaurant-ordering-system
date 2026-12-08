@@ -33,6 +33,11 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -377,32 +382,65 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] exportOrdersCsv(
+    public void exportOrdersCsv(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt) {
-        List<Order> orders = orderRepository.findAll(
-                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to),
-                buildOrderSort(sortOpt));
+            LocalDate from, LocalDate to, String sortOpt, OutputStream output) throws IOException {
+        // 先完成筛选与排序校验，避免写出一半响应后才报错
+        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to);
+        Sort sort = buildOrderSort(sortOpt);
 
-        StringBuilder sb = new StringBuilder();
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
+        Root<Order> root = query.from(Order.class);
+        query.multiselect(
+                root.get("id"),
+                root.get("tableNo"),
+                root.get("createdAt"),
+                root.get("diners"),
+                root.get("amount"),
+                root.get("paymentStatus"),
+                root.get("status"),
+                root.get("paymentMethod"),
+                root.get("customerName"),
+                root.get("remark"));
+        query.where(spec.toPredicate(root, query, cb));
+
+        List<jakarta.persistence.criteria.Order> criteriaOrders = new ArrayList<>();
+        for (Sort.Order sortOrder : sort) {
+            criteriaOrders.add(sortOrder.isAscending()
+                    ? cb.asc(root.get(sortOrder.getProperty()))
+                    : cb.desc(root.get(sortOrder.getProperty())));
+        }
+        query.orderBy(criteriaOrders);
+
+        Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
         // BOM 便于 Excel 正确识别 UTF-8 中文
-        sb.append('\uFEFF');
-        sb.append("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注\n");
+        writer.write('\uFEFF');
+        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注\n");
+
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault());
-        for (Order order : orders) {
-            sb.append(csv(order.getId())).append(',')
-                    .append(csv(order.getTableNo())).append(',')
-                    .append(csv(formatter.format(order.getCreatedAt()))).append(',')
-                    .append(csv(order.getDiners())).append(',')
-                    .append(csv(order.getAmount() == null ? null : order.getAmount().toPlainString())).append(',')
-                    .append(csv(paymentStatusLabel(order.getPaymentStatus()))).append(',')
-                    .append(csv(orderStatusLabel(order.getStatus()))).append(',')
-                    .append(csv(order.getPaymentMethod())).append(',')
-                    .append(csv(order.getCustomerName())).append(',')
-                    .append(csv(order.getRemark())).append('\n');
+        StringBuilder line = new StringBuilder(128);
+        // 逐行读取、逐行写出，避免把全部订单（或整份 CSV）放进内存
+        try (var rows = entityManager.createQuery(query).getResultStream()) {
+            var iterator = rows.iterator();
+            while (iterator.hasNext()) {
+                Object[] row = iterator.next();
+                line.setLength(0);
+                line.append(csv(row[0])).append(',')
+                        .append(csv(row[1])).append(',')
+                        .append(csv(formatter.format((Instant) row[2]))).append(',')
+                        .append(csv(row[3])).append(',')
+                        .append(csv(row[4] == null ? null : ((BigDecimal) row[4]).toPlainString())).append(',')
+                        .append(csv(paymentStatusLabel((PaymentStatus) row[5]))).append(',')
+                        .append(csv(orderStatusLabel((OrderStatus) row[6]))).append(',')
+                        .append(csv(row[7])).append(',')
+                        .append(csv(row[8])).append(',')
+                        .append(csv(row[9])).append('\n');
+                writer.write(line.toString());
+            }
         }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
+        writer.flush();
     }
 
     @Transactional(readOnly = true)

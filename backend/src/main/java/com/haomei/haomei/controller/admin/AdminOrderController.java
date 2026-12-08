@@ -5,13 +5,13 @@ import com.haomei.haomei.dto.OrderStatusUpdateRequest;
 import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.service.OrderService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -62,19 +62,18 @@ public class AdminOrderController {
     }
 
     @GetMapping("/export")
-    public ResponseEntity<byte[]> export(
+    public void export(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String paymentStatus,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) String sort
-    ) {
-        byte[] csv = orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to, sort);
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"orders.csv\"")
-                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
-                .body(csv);
+            @RequestParam(required = false) String sort,
+            HttpServletResponse response
+    ) throws IOException {
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"orders.csv\"");
+        response.setContentType("text/csv;charset=UTF-8");
+        orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to, sort, response.getOutputStream());
     }
 
     @GetMapping("/table/{tableNo}")
