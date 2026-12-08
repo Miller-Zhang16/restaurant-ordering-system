@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haomei.haomei.entity.Order;
 import com.haomei.haomei.jobs.PaymentExpiryJob;
 import com.haomei.haomei.repository.OrderRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,6 +59,12 @@ class CriticalFlowIntegrationTest {
 
     @Autowired
     private PaymentExpiryJob paymentExpiryJob;
+
+    @BeforeEach
+    void cleanOrders() {
+        // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
+        orderRepository.deleteAll();
+    }
 
     @Test
     @DisplayName("公共接口忽略无效 token")
@@ -357,6 +364,20 @@ class CriticalFlowIntegrationTest {
     @DisplayName("后台订单支持排序且拒绝非法排序")
     void adminOrderSortValidation() throws Exception {
         String token = adminToken();
+        String tableToken = tableToken(9);
+        for (int quantity = 1; quantity <= 2; quantity++) {
+            mvc.perform(post("/api/orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "tableToken", tableToken,
+                                    "diners", 2,
+                                    "items", List.of(Map.of(
+                                            "dishId", firstDishId(),
+                                            "portion", "SMALL",
+                                            "quantity", quantity)))))
+                            .header("Idempotency-Key", "it-sort-" + quantity))
+                    .andExpect(status().isOk());
+        }
 
         double previous = -1;
         for (JsonNode order : adminOrders(token, "sort=amount,asc&size=100").get("items")) {
