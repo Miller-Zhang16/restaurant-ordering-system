@@ -10,10 +10,16 @@ spring:
   datasource:
     url: jdbc:sqlite:./data/haomei.db
     driver-class-name: org.sqlite.JDBC
+  flyway:
+    # 由 Flyway 管理 schema；已有数据库会自动 baseline 后执行增量迁移
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
   jpa:
     database-platform: org.hibernate.community.dialect.SQLiteDialect
     hibernate:
-      ddl-auto: update
+      ddl-auto: none
   web:
     resources:
       # static images are served from /api/images/{filename} (ImageController)
