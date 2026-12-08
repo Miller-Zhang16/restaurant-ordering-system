@@ -52,27 +52,41 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Start backend
-        working-directory: backend
+      - name: Start backend and run E2E tests
+        working-directory: frontend
+        shell: pwsh
         env:
           JWT_SECRET: e2e-test-secret-key-0123456789abcdef
           ADMIN_PASSWORD: '{noop}admin123'
-        run: Start-Process -FilePath "mvn.cmd" -ArgumentList "spring-boot:run" -RedirectStandardOutput backend.log -RedirectStandardError backend.error.log
-      - name: Wait for backend
-        shell: pwsh
+          E2E_ADMIN_PASSWORD: admin123
         run: |
-          $deadline = (Get-Date).AddMinutes(3)
+          $backend = Start-Process -FilePath "mvn.cmd" `
+            -ArgumentList "-B","-q","spring-boot:run" `
+            -WorkingDirectory "../backend" -PassThru `
+            -RedirectStandardOutput "../backend/backend.log" `
+            -RedirectStandardError "../backend/backend.error.log"
+
+          $deadline = (Get-Date).AddMinutes(5)
+          $ready = $false
           while ((Get-Date) -lt $deadline) {
             try {
-              $res = Invoke-WebRequest -Uri "http://localhost:8081/api/dishes" -UseBasicParsing -TimeoutSec 3
-              if ($res.StatusCode -eq 200) { exit 0 }
+              $res = Invoke-WebRequest -Uri "http://localhost:8081/api/dishes" -TimeoutSec 3
+              if ($res.StatusCode -eq 200) { $ready = $true; break }
             } catch {
               Start-Sleep -Seconds 3
             }
           }
-          Write-Error "backend not ready"
-      - name: Run E2E tests
-        working-directory: frontend
-        env:
-          E2E_ADMIN_PASSWORD: admin123
-        run: npx playwright test
+
+          if (-not $ready) {
+            Write-Host "=== backend.error.log ==="
+            Get-Content "../backend/backend.error.log" -Tail 100 -ErrorAction SilentlyContinue
+            Write-Host "=== backend.log ==="
+            Get-Content "../backend/backend.log" -Tail 150 -ErrorAction SilentlyContinue
+            Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+            throw "backend not ready"
+          }
+
+          npx.cmd playwright test
+          $code = $LASTEXITCODE
+          Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+          exit $code
