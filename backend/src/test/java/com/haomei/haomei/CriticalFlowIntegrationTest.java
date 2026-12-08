@@ -335,6 +335,25 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("批量可操作订单仅返回未完成订单")
+    void adminActionableOrderIds() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(5);
+        long activeId = createOrder(tableToken, "it-actionable-active");
+        long doneId = createOrder(tableToken, "it-actionable-done");
+
+        mvc.perform(patch("/api/admin/orders/" + doneId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"COMPLETED\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        JsonNode activeIds = adminActionableIds(token, activeId);
+        assertTrue(containsId(activeIds, activeId));
+        assertFalse(containsId(activeIds, doneId));
+    }
+
+    @Test
     @DisplayName("后台订单支持排序且拒绝非法排序")
     void adminOrderSortValidation() throws Exception {
         String token = adminToken();
@@ -668,6 +687,26 @@ class CriticalFlowIntegrationTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body);
+    }
+
+    private JsonNode adminActionableIds(String token, long keyword) throws Exception {
+        String body = mvc.perform(get("/api/admin/orders/actionable-ids")
+                        .param("keyword", String.valueOf(keyword))
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
+    private boolean containsId(JsonNode ids, long orderId) {
+        for (JsonNode node : ids) {
+            if (node.asLong() == orderId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean containsOrder(JsonNode page, long orderId) {

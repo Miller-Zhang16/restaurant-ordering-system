@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/admin/orders")
@@ -36,6 +37,17 @@ public class AdminOrderController {
             @RequestParam(defaultValue = "20") int size
     ) {
         return orderService.listOrdersForAdmin(status, paymentStatus, keyword, from, to, sort, page, size);
+    }
+
+    @GetMapping("/actionable-ids")
+    public List<Long> actionableIds(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+    ) {
+        return orderService.listActionableOrderIdsForAdmin(status, paymentStatus, keyword, from, to);
     }
 
     @GetMapping("/summary")

@@ -352,6 +352,19 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
+    public List<Long> listActionableOrderIdsForAdmin(
+            String statusOpt, String paymentStatusOpt, String keywordOpt,
+            LocalDate from, LocalDate to) {
+        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to)
+                .and((root, query, cb) -> cb.not(root.get("status").in(
+                        OrderStatus.COMPLETED, OrderStatus.CANCELLED)));
+        return orderRepository.findAll(spec, Sort.by(Sort.Direction.DESC, "createdAt"))
+                .stream()
+                .map(Order::getId)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public byte[] exportOrdersCsv(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
             LocalDate from, LocalDate to, String sortOpt) {
