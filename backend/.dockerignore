@@ -1,0 +1,6 @@
+target
+data
+uploads
+application-local.yml
+*.log
+.idea
