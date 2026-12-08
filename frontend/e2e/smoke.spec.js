@@ -69,7 +69,7 @@ test('后台订单历史页可筛选查看', async ({ page }) => {
   const responsePromise = page.waitForResponse(
     (r) => r.url().includes('/api/admin/orders') && r.request().method() === 'GET'
   )
-  await page.locator('select').selectOption('COMPLETED')
+  await page.locator('.status-select').selectOption('COMPLETED')
   await responsePromise
 
   await expect(page.locator('.error')).toHaveCount(0)

@@ -19,10 +19,12 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -244,6 +246,50 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("后台订单支持关键词、支付状态与日期筛选")
+    void adminOrderFilters() throws Exception {
+        String token = adminToken();
+        JsonNode table = tables(token).get(4);
+        String tableToken = table.get("token").asText();
+        int tableNo = table.get("tableNo").asInt();
+
+        String body = mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(orderBody(tableToken))
+                        .header("Idempotency-Key", "it-admin-filters"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        long orderId = objectMapper.readTree(body).get("id").asLong();
+
+        // 关键词命中订单号 + 状态筛选（关键词会同时匹配桌号，因此只断言目标订单出现）
+        JsonNode byId = adminOrders(token, "keyword=" + orderId + "&status=WAIT_PAY");
+        assertTrue(containsOrder(byId, orderId));
+
+        // 关键词命中桌号 + 支付状态筛选
+        JsonNode byTable = adminOrders(token, "keyword=" + tableNo + "&paymentStatus=UNPAID");
+        assertTrue(containsOrder(byTable, orderId));
+
+        // 支付状态不匹配时不包含该订单
+        JsonNode paid = adminOrders(token, "keyword=" + orderId + "&paymentStatus=PAID");
+        assertFalse(containsOrder(paid, orderId));
+
+        // 日期范围过滤
+        LocalDate today = LocalDate.now();
+        JsonNode todayRange = adminOrders(token, "keyword=" + orderId + "&from=" + today + "&to=" + today);
+        assertTrue(containsOrder(todayRange, orderId));
+
+        JsonNode future = adminOrders(token, "keyword=" + orderId + "&from=" + today.plusDays(1));
+        assertFalse(containsOrder(future, orderId));
+
+        // 非法支付状态返回 400
+        mvc.perform(get("/api/admin/orders").param("paymentStatus", "NOT_A_STATUS")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("非仅小份菜品必须提供大份价格")
     void dishValidationRequiresLargePrice() throws Exception {
         String token = adminToken();
@@ -457,6 +503,25 @@ class CriticalFlowIntegrationTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body);
+    }
+
+    private JsonNode adminOrders(String token, String query) throws Exception {
+        String body = mvc.perform(get("/api/admin/orders?" + query)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
+    private boolean containsOrder(JsonNode page, long orderId) {
+        for (JsonNode node : page.get("items")) {
+            if (node.get("id").asLong() == orderId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private JsonNode tables(String token) throws Exception {

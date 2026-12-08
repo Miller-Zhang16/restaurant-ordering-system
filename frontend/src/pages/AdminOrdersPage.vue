@@ -6,7 +6,7 @@
         <p class="sub">共 {{ total }} 笔订单</p>
       </div>
       <div class="actions">
-        <select v-model="status" @change="onStatusChange">
+        <select v-model="status" class="status-select" @change="applyFilters">
           <option value="">全部状态</option>
           <option value="WAIT_PAY">待支付</option>
           <option value="PENDING">待制作</option>
@@ -14,6 +14,26 @@
           <option value="COMPLETED">已完成</option>
           <option value="CANCELLED">已取消</option>
         </select>
+        <select v-model="paymentStatus" class="payment-select" @change="applyFilters">
+          <option value="">全部支付状态</option>
+          <option value="UNPAID">未支付</option>
+          <option value="PAYING">支付中</option>
+          <option value="PAID">已支付</option>
+          <option value="FAILED">支付失败</option>
+          <option value="EXPIRED">已超时</option>
+        </select>
+        <input
+          v-model.trim="keyword"
+          class="filter-input keyword-input"
+          type="text"
+          placeholder="订单号 / 桌号"
+          @keyup.enter="applyFilters"
+        />
+        <input v-model="from" class="filter-input" type="date" @change="applyFilters" />
+        <span class="date-sep">至</span>
+        <input v-model="to" class="filter-input" type="date" @change="applyFilters" />
+        <button @click="applyFilters" :disabled="loading">查询</button>
+        <button @click="resetFilters" :disabled="loading">重置</button>
         <button @click="fetchOrders" :disabled="loading">刷新</button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>
@@ -90,6 +110,10 @@ const totalPages = ref(0)
 const page = ref(0)
 const size = 20
 const status = ref('')
+const paymentStatus = ref('')
+const keyword = ref('')
+const from = ref('')
+const to = ref('')
 const loading = ref(false)
 const error = ref('')
 const expanded = ref({})
@@ -129,6 +153,10 @@ async function fetchOrders() {
   try {
     const params = { page: page.value, size }
     if (status.value) params.status = status.value
+    if (paymentStatus.value) params.paymentStatus = paymentStatus.value
+    if (keyword.value) params.keyword = keyword.value
+    if (from.value) params.from = from.value
+    if (to.value) params.to = to.value
     const { data } = await api.get('/api/admin/orders', { params })
     orders.value = data?.items || []
     total.value = data?.total || 0
@@ -144,9 +172,19 @@ async function fetchOrders() {
   }
 }
 
-function onStatusChange() {
+function applyFilters() {
   page.value = 0
+  expanded.value = {}
   fetchOrders()
+}
+
+function resetFilters() {
+  status.value = ''
+  paymentStatus.value = ''
+  keyword.value = ''
+  from.value = ''
+  to.value = ''
+  applyFilters()
 }
 
 function goPrev() {
@@ -214,17 +252,34 @@ h1 {
 .actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 select,
-button {
+button,
+.filter-input {
   border: 1px solid #d1d5db;
   border-radius: 8px;
   background: #fff;
   padding: 7px 12px;
   font-size: 13px;
   cursor: pointer;
+}
+
+.filter-input {
+  color: #111827;
+}
+
+.keyword-input {
+  width: 140px;
+  cursor: text;
+}
+
+.date-sep {
+  font-size: 12px;
+  color: #6b7280;
 }
 
 button:disabled {

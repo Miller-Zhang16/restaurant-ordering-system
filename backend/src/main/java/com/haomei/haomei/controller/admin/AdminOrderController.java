@@ -5,7 +5,10 @@ import com.haomei.haomei.dto.OrderStatusUpdateRequest;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.service.OrderService;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api/admin/orders")
@@ -20,10 +23,14 @@ public class AdminOrderController {
     @GetMapping
     public PageResponse<OrderResponse> list(
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
-        return orderService.listOrdersForAdmin(status, page, size);
+        return orderService.listOrdersForAdmin(status, paymentStatus, keyword, from, to, page, size);
     }
 
     @GetMapping("/table/{tableNo}")

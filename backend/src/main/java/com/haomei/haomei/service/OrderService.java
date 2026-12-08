@@ -19,14 +19,19 @@ import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
 import com.haomei.haomei.service.websocket.OrderUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -324,12 +329,66 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<OrderResponse> listOrdersForAdmin(String statusOpt, int page, int size) {
-        Pageable pageable = pageRequest(page, size);
-        Page<Order> result = (statusOpt == null || statusOpt.isBlank())
-                ? orderRepository.findAllByOrderByCreatedAtDesc(pageable)
-                : orderRepository.findByStatusOrderByCreatedAtDesc(parseStatus(statusOpt), pageable);
-        return toPageResponse(result);
+    public PageResponse<OrderResponse> listOrdersForAdmin(
+            String statusOpt, String paymentStatusOpt, String keywordOpt,
+            LocalDate from, LocalDate to, int page, int size) {
+        Pageable pageable = PageRequest.of(
+                Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+
+        final OrderStatus status = (statusOpt == null || statusOpt.isBlank()) ? null : parseStatus(statusOpt);
+        final PaymentStatus paymentStatus = (paymentStatusOpt == null || paymentStatusOpt.isBlank())
+                ? null : parsePaymentStatus(paymentStatusOpt);
+
+        String rawKeyword = keywordOpt == null ? "" : keywordOpt.trim();
+        String digits = rawKeyword.startsWith("#") ? rawKeyword.substring(1).trim() : rawKeyword;
+        Long parsedKeyword = null;
+        if (!digits.isEmpty()) {
+            try {
+                parsedKeyword = Long.parseLong(digits);
+            } catch (NumberFormatException ignored) {
+                parsedKeyword = null;
+            }
+        }
+        final boolean keywordFilter = !rawKeyword.isEmpty();
+        final Long keywordId = parsedKeyword;
+        final Integer keywordTableNo = parsedKeyword == null || parsedKeyword > Integer.MAX_VALUE
+                ? null : parsedKeyword.intValue();
+
+        final Instant start = from == null ? null : from.atStartOfDay(ZoneId.systemDefault()).toInstant();
+        final Instant end = to == null ? null : to.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+
+        Specification<Order> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (paymentStatus != null) {
+                predicates.add(cb.equal(root.get("paymentStatus"), paymentStatus));
+            }
+            if (start != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), start));
+            }
+            if (end != null) {
+                predicates.add(cb.lessThan(root.get("createdAt"), end));
+            }
+            if (keywordFilter) {
+                if (keywordId == null) {
+                    // 非数字关键词无法匹配订单号/桌号，直接不命中
+                    predicates.add(cb.disjunction());
+                } else if (keywordTableNo != null) {
+                    predicates.add(cb.or(
+                            cb.equal(root.get("id"), keywordId),
+                            cb.equal(root.get("tableNo"), keywordTableNo)));
+                } else {
+                    predicates.add(cb.equal(root.get("id"), keywordId));
+                }
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        return toPageResponse(orderRepository.findAll(spec, pageable));
     }
 
     private Pageable pageRequest(int page, int size) {
@@ -365,6 +424,14 @@ public class OrderService {
             return OrderStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid status: " + status);
+        }
+    }
+
+    private PaymentStatus parsePaymentStatus(String paymentStatus) {
+        try {
+            return PaymentStatus.valueOf(paymentStatus.trim().toUpperCase(Locale.ROOT));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid paymentStatus: " + paymentStatus);
         }
     }
 
