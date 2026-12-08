@@ -2,6 +2,9 @@ package com.haomei.haomei;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.haomei.haomei.entity.Order;
+import com.haomei.haomei.jobs.PaymentExpiryJob;
+import com.haomei.haomei.repository.OrderRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +48,12 @@ class CriticalFlowIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private OrderRepository orderRepository;
+
+    @Autowired
+    private PaymentExpiryJob paymentExpiryJob;
 
     @Test
     @DisplayName("公共接口忽略无效 token")
@@ -278,6 +288,86 @@ class CriticalFlowIntegrationTest {
                         .header("Origin", "http://localhost:5173")
                         .header("Access-Control-Request-Method", "GET"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("取消支付后订单恢复未支付")
+    void cancelPaymentRestoresUnpaid() throws Exception {
+        String tableToken = tableToken(0);
+        long orderId = createOrder(tableToken, "it-pay-cancel");
+        startPay(orderId, tableToken);
+
+        String body = mvc.perform(post("/api/orders/" + orderId + "/pay/cancel")
+                        .param("tableToken", tableToken))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode order = objectMapper.readTree(body);
+
+        assertEquals("WAIT_PAY", order.get("status").asText());
+        assertEquals("UNPAID", order.get("paymentStatus").asText());
+        assertEquals(false, order.get("paid").asBoolean());
+    }
+
+    @Test
+    @DisplayName("支付超时任务将订单标记为已过期")
+    void paymentExpiryJobExpiresOverdueOrders() throws Exception {
+        String tableToken = tableToken(9);
+        long orderId = createOrder(tableToken, "it-pay-expiry");
+
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        order.setPaymentExpiresAt(Instant.now().minusSeconds(60));
+        orderRepository.save(order);
+        paymentExpiryJob.expireUnpaidOrders();
+
+        String body = mvc.perform(get("/api/orders")
+                        .param("tableToken", tableToken)
+                        .param("activeOnly", "true"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        JsonNode target = null;
+        for (JsonNode node : objectMapper.readTree(body)) {
+            if (node.get("id").asLong() == orderId) {
+                target = node;
+            }
+        }
+        assertTrue(target != null);
+        assertEquals("EXPIRED", target.get("paymentStatus").asText());
+        assertEquals("WAIT_PAY", target.get("status").asText());
+    }
+
+    @Test
+    @DisplayName("完成全部活跃订单后桌台恢复空闲")
+    void completingActiveOrdersFreesTable() throws Exception {
+        JsonNode firstTable = tables(adminToken()).get(0);
+        int tableNo = firstTable.get("tableNo").asInt();
+        String tableToken = firstTable.get("token").asText();
+        createOrder(tableToken, "it-free-table");
+
+        String ordersBody = mvc.perform(get("/api/admin/orders/table/" + tableNo)
+                        .header("Authorization", "Bearer " + adminToken())
+                        .param("activeOnly", "true")
+                        .param("size", "100"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        for (JsonNode order : objectMapper.readTree(ordersBody).get("items")) {
+            mvc.perform(patch("/api/admin/orders/" + order.get("id").asLong() + "/status")
+                            .header("Authorization", "Bearer " + adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"COMPLETED\"}"))
+                    .andExpect(status().isOk());
+        }
+
+        JsonNode table = tables(adminToken()).get(0);
+        assertEquals(tableNo, table.get("tableNo").asInt());
+        assertEquals(0, table.get("activeOrderCount").asInt());
+        assertEquals(false, table.get("inUse").asBoolean());
     }
 
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
