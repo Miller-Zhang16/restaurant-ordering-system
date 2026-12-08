@@ -35,7 +35,8 @@ class OrderServiceSettleTableTest {
                 mock(DishRepository.class),
                 mock(TableSessionRepository.class),
                 realtime,
-                settlementService
+                settlementService,
+                mock(jakarta.persistence.EntityManager.class)
         );
 
         Order first = order();

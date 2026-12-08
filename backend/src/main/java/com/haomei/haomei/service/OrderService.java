@@ -20,7 +20,11 @@ import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
 import com.haomei.haomei.service.websocket.OrderUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -65,19 +69,22 @@ public class OrderService {
     private final TableSessionRepository tableSessionRepository;
     private final RealtimeNotificationService realtimeNotificationService;
     private final OrderSettlementService orderSettlementService;
+    private final EntityManager entityManager;
 
     public OrderService(
             OrderRepository orderRepository,
             DishRepository dishRepository,
             TableSessionRepository tableSessionRepository,
             RealtimeNotificationService realtimeNotificationService,
-            OrderSettlementService orderSettlementService
+            OrderSettlementService orderSettlementService,
+            EntityManager entityManager
     ) {
         this.orderRepository = orderRepository;
         this.dishRepository = dishRepository;
         this.tableSessionRepository = tableSessionRepository;
         this.realtimeNotificationService = realtimeNotificationService;
         this.orderSettlementService = orderSettlementService;
+        this.entityManager = entityManager;
     }
 
     @Transactional
@@ -358,10 +365,15 @@ public class OrderService {
         Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to)
                 .and((root, query, cb) -> cb.not(root.get("status").in(
                         OrderStatus.COMPLETED, OrderStatus.CANCELLED)));
-        return orderRepository.findAll(spec, Sort.by(Sort.Direction.DESC, "createdAt"))
-                .stream()
-                .map(Order::getId)
-                .toList();
+
+        // 仅投影 ID，避免加载订单及菜品明细
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> query = cb.createQuery(Long.class);
+        Root<Order> root = query.from(Order.class);
+        query.select(root.get("id"));
+        query.where(spec.toPredicate(root, query, cb));
+        query.orderBy(cb.desc(root.get("createdAt")));
+        return entityManager.createQuery(query).getResultList();
     }
 
     @Transactional(readOnly = true)
@@ -397,22 +409,25 @@ public class OrderService {
     public OrderSummaryResponse summarizeOrders(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
             LocalDate from, LocalDate to) {
-        List<Order> orders = orderRepository.findAll(
-                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to),
-                Sort.by(Sort.Direction.DESC, "createdAt"));
-        BigDecimal revenue = BigDecimal.ZERO;
-        long paidOrders = 0;
-        for (Order order : orders) {
-            if (order.isPaid()) {
-                revenue = revenue.add(order.getAmount());
-                paidOrders++;
-            }
-        }
+        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to);
+        Specification<Order> paidSpec = spec.and((root, query, cb) -> cb.isTrue(root.get("paid")));
+
+        // 在数据库中聚合，避免把符合条件的订单实体全部加载到内存
+        long totalOrders = orderRepository.count(spec);
+        long paidOrders = orderRepository.count(paidSpec);
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<BigDecimal> revenueQuery = cb.createQuery(BigDecimal.class);
+        Root<Order> root = revenueQuery.from(Order.class);
+        revenueQuery.select(cb.coalesce(cb.sum(root.<BigDecimal>get("amount")), BigDecimal.ZERO));
+        revenueQuery.where(paidSpec.toPredicate(root, revenueQuery, cb));
+        BigDecimal revenue = entityManager.createQuery(revenueQuery).getSingleResult();
+
         revenue = revenue.setScale(2, RoundingMode.HALF_UP);
         BigDecimal average = paidOrders == 0
                 ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
                 : revenue.divide(BigDecimal.valueOf(paidOrders), 2, RoundingMode.HALF_UP);
-        return new OrderSummaryResponse(revenue, paidOrders, orders.size(), average);
+        return new OrderSummaryResponse(revenue, paidOrders, totalOrders, average);
     }
 
     private Sort buildOrderSort(String sortOpt) {

@@ -48,7 +48,8 @@ class OrderServiceStatusTransitionTest {
                 dishRepository,
                 tableSessionRepository,
                 realtimeNotificationService,
-                mock(OrderSettlementService.class)
+                mock(OrderSettlementService.class),
+                mock(jakarta.persistence.EntityManager.class)
         );
     }
 
