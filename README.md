@@ -1,130 +1,203 @@
-# 好美味餐厅点餐系统（Spring Boot + Vue）
+# 好美味餐厅点餐系统
 
-面向餐厅扫码点餐场景，包含用户端（H5）与后台管理端（Web）。
+[![CI](https://github.com/zlx16/restaurant-ordering-system/actions/workflows/ci.yml/badge.svg)](https://github.com/zlx16/restaurant-ordering-system/actions/workflows/ci.yml)
 
-## 当前功能
+面向餐厅堂食场景的扫码点餐系统，包含顾客端 H5、后台管理 Web 与实时订单通知。顾客扫码进入桌台后自助点餐、模拟支付；商家可管理菜品与桌台、查看经营统计，并在订单历史中完成筛选、批量处理、小票查看与导出。
 
-- 用户端扫码进入（桌台 `token`），先填写人数再点餐。
-- 菜品支持分类、搜索、购物车、大小份下单。
-- 支付流程：下单后进入支付弹窗，扫码付款，支持模拟成功/失败/取消。
-- 支付成功后用户端弹出“支付成功”提示。
-- 用户端订单只显示本桌进行中订单（历史已完成/已取消不显示）。
-- 后台管理支持：
-  - 管理员登录/退出
-  - 10桌状态总览（空闲/正在用餐）
-  - 按桌查看订单、改状态、重置桌台
-  - 菜品新增/编辑/删除/图片上传
-  - 菜品规格选择：`仅小份 / 仅大份 / 大小份`
-- 前后端通过 WebSocket 实时同步菜单与订单。
+## 功能特性
+
+### 顾客端（H5）
+
+- 扫描桌台二维码进入，自动解析桌台 token，填写用餐人数后点餐
+- 菜品分类、搜索、购物车、大小份规格
+- 下单幂等：同一购物车重复提交不会产生重复订单
+- 模拟支付流程：开始支付 → 确认成功 / 失败 / 取消，订单超时自动置为已超时
+- 仅展示本桌进行中的订单，订单状态实时更新
+- 支付成功提示与订单小票查看
+
+### 后台管理端（Web）
+
+- 管理员登录 / 退出（JWT 无状态鉴权）
+- 桌台总览：空闲 / 用餐中、桌台二维码与重置 token
+- 今日经营看板：营业额、已支付订单、总订单、客单价，近 7 天经营趋势
+- 订单历史：
+  - 按状态、支付状态、关键词（订单号 / 桌号 / 顾客姓名）、日期范围、排序组合筛选
+  - 今天 / 近 7 天 / 近 30 天快捷筛选，筛选与分页状态同步到 URL
+  - 筛选汇总（营业额、已支付单数、总单数、客单价）
+  - 表头点击排序、首页 / 末页 / 页码跳转、每页条数切换
+  - 单笔与批量「开始制作 / 完成 / 取消」，逐笔容错并汇总结果
+  - 支持「全选当前筛选结果」跨页批量处理未完成订单
+  - 订单详情：菜品小计、合计、顾客备注、支付信息、关键时间
+  - 小票查看与打印
+  - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码）
+  - WebSocket 实时刷新，适配移动端布局
+- 菜品管理：新增 / 编辑 / 删除、分类、大小份规格、图片上传
+- 前后端通过 WebSocket（STOMP / SockJS）实时同步菜单与订单
 
 ## 技术栈
 
-- 后端：Spring Boot 3、Spring Security、JPA、SQLite、WebSocket(STOMP)
-- 前端：Vue 3、Vite、Pinia、Vue Router、Axios、SockJS + StompJS
+| 层 | 技术 |
+| --- | --- |
+| 后端 | Spring Boot 3.2.5、Spring Security + JWT、Spring Data JPA、SQLite、Flyway、WebSocket（STOMP） |
+| 前端 | Vue 3、Vite 5、Pinia、Vue Router、Axios、SockJS + StompJS、qrcode |
+| 测试 | JUnit 5、MockMvc、Playwright（Edge） |
+| 部署 | Docker 多阶段构建、Nginx、Docker Compose |
+| CI | GitHub Actions（后端测试、前端构建、E2E） |
 
-## 目录说明
+## 目录结构
 
-- `backend`：后端项目（Java）
-- `frontend`：前端项目（Vue）
-- `backend/data/haomei.db`：SQLite 数据文件（运行后生成）
-- `backend/uploads/dish-images`：菜品图片上传目录（运行后生成）
+```text
+.
+├─ backend/                  # Spring Boot 后端
+│  ├─ src/main/java/         # 控制器、服务、实体、仓储、安全、WebSocket
+│  ├─ src/main/resources/    # application.yml、Flyway 迁移脚本
+│  ├─ src/test/              # 集成测试与单元测试
+│  ├─ data/                  # 运行时生成的 SQLite 数据库
+│  ├─ uploads/               # 运行时生成的菜品图片
+│  ├─ Dockerfile
+│  └─ start-backend.cmd      # Windows 启动脚本
+├─ frontend/                 # Vue 3 前端
+│  ├─ src/pages/             # 顾客端、后台、订单历史、小票页面
+│  ├─ e2e/                   # Playwright 端到端测试
+│  ├─ Dockerfile
+│  └─ nginx.conf
+├─ docker-compose.yml
+└─ .env.example
+```
 
-## 开发启动
+## 快速开始
 
-### 1) 启动后端（默认 8081）
+### 环境要求
 
-进入 `backend` 后执行（Windows）：
+- JDK 17+（推荐 21）
+- Node.js 20+ 与 npm
+- Windows / macOS / Linux 均可，Windows 脚本为 `.cmd`
+
+### 1. 启动后端（默认 8081）
 
 ```powershell
-.\run-backend.ps1
+cd backend
+# 配置 JWT 密钥与管理员密码（任选其一：环境变量或 application-local.yml）
+$env:JWT_SECRET = "at-least-32-bytes-random-secret-key-123456"
+$env:ADMIN_USERNAME = "admin"
+$env:ADMIN_PASSWORD = "{noop}admin123"   # 生产环境请使用 {bcrypt} 密文
+.\start-backend.cmd
 ```
 
-如果 `JAVA_HOME` 无效，优先用：
+也可直接使用 Maven Wrapper：
 
 ```powershell
-.\start-backend.cmd clean spring-boot:run
+cd backend
+.\mvnw.cmd spring-boot:run
 ```
 
-### 2) 启动前端（默认 5173）
+首次启动会自动初始化 10 个桌台与示例菜品，并在 `backend/data/haomei.db` 创建 SQLite 数据库。
 
-进入 `frontend` 后执行：
+### 2. 启动前端（默认 5173）
 
 ```powershell
-npm install
-npm run dev -- --host
+cd frontend
+npm ci
+npm run dev
 ```
 
-前端通过 Vite 代理访问后端：
-- `/api` -> `http://localhost:8081`
-- `/ws` -> `http://localhost:8081`
+Vite 已配置代理：`/api`、`/ws` → `http://localhost:8081`。
 
-## 访问地址
+### 3. 访问
 
-- 用户端：`http://localhost:5173/`
-- 后台端：`http://localhost:5173/admin`
+- 顾客端：<http://localhost:5173/>
+- 后台端：<http://localhost:5173/admin>
 
-局域网访问示例：
-- `http://<你的局域网IP>:5173/`
-- `http://<你的局域网IP>:5173/admin`
+局域网访问使用 `http://<本机IP>:5173/`；手机扫码需与电脑处于同一网络，或配置可公网访问的地址。
 
-## 微信扫码（H5）
+## 配置说明
 
-在 `backend/src/main/resources/application.yml` 配置二维码基础地址：
+| 配置项 | 环境变量 | 说明 |
+| --- | --- | --- |
+| `jwt.secret` | `JWT_SECRET` | 必填，至少 32 字节 |
+| `jwt.ttlMs` | `JWT_TTL_MS` | Token 有效期，默认 24 小时 |
+| `app.admin.username` | `ADMIN_USERNAME` | 管理员用户名，默认 `admin` |
+| `app.admin.password` | `ADMIN_PASSWORD` | 支持 `{bcrypt}` 密文或 `{noop}` 明文 |
+| `app.site.baseUrl` | `APP_SITE_BASE_URL` | 二维码中的站点地址，留空使用浏览器当前地址 |
+| `app.cors.allowedOrigins` | `APP_CORS_ALLOWED_ORIGINS` | 允许的前端来源，逗号分隔 |
+| `app.images.storageDir` | `APP_IMAGES_STORAGEDIR` | 菜品图片存储目录，默认 `./uploads/dish-images` |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | 默认 `jdbc:sqlite:./data/haomei.db` |
 
-```yaml
-app:
-  site:
-    baseUrl: "https://你的域名或穿透地址"
+本地开发可将配置写入 `backend/application-local.yml`（已在 `.gitignore` 中忽略），避免把密钥提交到仓库。
+
+## Docker 部署
+
+```bash
+cp .env.example .env
+# 编辑 .env：修改 JWT_SECRET、ADMIN_PASSWORD、APP_SITE_BASE_URL、APP_CORS_ALLOWED_ORIGINS
+docker compose up -d --build
 ```
 
-说明：
-- 配置后，后台桌台二维码会使用该地址。
-- 本地测试可填局域网地址，如 `http://192.168.x.x:5173`。
-- 跨网络访问可使用内网穿透地址（如 cloudflared/ngrok 提供的 https 域名）。
+- 前端 Nginx 监听 `${HTTP_PORT:-8080}`，反向代理 `/api` 与 `/ws` 到后端
+- 后端数据持久化在宿主机 `./data`，包含 SQLite 数据库与上传图片
+- 建议定期备份 `./data` 目录
 
-## 管理员账号
+## 测试与 CI
 
-配置文件：`backend/src/main/resources/application.yml`
+```powershell
+# 后端：集成测试 + 单元测试
+cd backend
+.\mvnw.cmd test
 
-- 用户名：`app.admin.username`（默认 `admin`）
-- 密码：`app.admin.password`（默认 `{noop}admin123`）
+# 前端：生产构建
+cd frontend
+npm run build
 
-## 支付流程说明（当前实现）
+# E2E（需要后端已在 8081 启动，本机安装 Edge）
+cd frontend
+npx playwright test
+```
 
-1. 用户点击“去付款”后创建订单（`WAIT_PAY`）。
-2. 在支付弹窗中进行支付确认（模拟流程）：
-   - `POST /api/orders/{id}/pay/start`
-   - `POST /api/orders/{id}/pay/confirm`
-3. 成功后订单转为已支付并完成，桌台无进行中订单时自动恢复空闲。
-4. 订单变化实时推送到用户端与后台端。
+CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前端构建、Windows 环境下的 Playwright E2E。
 
-## 关键接口（排查用）
+## 关键接口
 
-- 解析桌台：`GET /api/tables/resolve?token=...`
-- 用户菜品：`GET /api/dishes`
-- 创建订单：`POST /api/orders`
-- 开始支付：`POST /api/orders/{id}/pay/start`
-- 确认支付：`POST /api/orders/{id}/pay/confirm`
-- 取消支付：`POST /api/orders/{id}/pay/cancel`
-- 本桌订单：`GET /api/orders?tableNo=...`
-- 后台菜品列表：`GET /api/admin/dishes`
-- 后台菜品图片上传：`POST /api/admin/dishes/{id}/image`
-- 后台桌台列表：`GET /api/admin/tables`
+### 公共接口
+
+- `GET /api/tables/resolve?token=...` 解析桌台
+- `GET /api/dishes` 菜品列表
+- `POST /api/orders` 创建订单（支持 `Idempotency-Key`）
+- `GET /api/orders?tableToken=...` 本桌订单
+- `POST /api/orders/{id}/pay/start` 开始支付
+- `POST /api/orders/{id}/pay/confirm` 确认支付
+- `POST /api/orders/{id}/pay/cancel` 取消支付
+- `GET /api/orders/{id}/receipt?tableToken=...` 顾客小票
+- `GET /api/tables/bill?tableToken=...` / `POST /api/tables/bill/pay` 桌台合并结账
+
+### 管理接口（需 `Authorization: Bearer <token>`）
+
+- `POST /api/admin/login` 登录
+- `GET /api/admin/tables`、`POST /api/admin/tables/{tableNo}/regenerate-token` 桌台管理
+- `GET /api/admin/dishes`、`POST /api/admin/dishes/{id}/image` 菜品与图片
+- `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`page`、`size`）
+- `GET /api/admin/orders/summary` 筛选汇总
+- `GET /api/admin/orders/export` CSV 导出（流式）
+- `GET /api/admin/orders/actionable-ids` 当前筛选下可批量操作的订单 ID
+- `GET /api/admin/orders/{id}/receipt` 管理员查看小票
+- `PATCH /api/admin/orders/{id}/status` 订单状态流转
+- `GET /api/admin/stats/today`、`GET /api/admin/stats/range?from=&to=` 经营统计
+
+## 安全说明
+
+- 管理端使用 JWT 无状态鉴权，仅携带 token 访问 `/api/admin/**`
+- 顾客端接口不携带管理 token，避免过期 token 影响点餐
+- CORS 白名单限制来源；下单接口有频率限制
+- 管理员密码支持 BCrypt 密文，生产环境务必通过环境变量注入
+- 菜品图片上传校验文件类型与大小
 
 ## 常见问题
 
-- 前端报 `host is not allowed`：
-  - 检查 `frontend/vite.config.js` 中 `server.allowedHosts` 配置。
-  - 修改后需重启前端 dev 服务。
+- **前端提示 `host is not allowed`**：确认 `frontend/vite.config.js` 中 `server.allowedHosts` 配置，修改后重启前端。
+- **8081 端口被占用**：关闭占用进程，或修改 `server.port` 与 Vite 代理目标。
+- **手机扫码打不开**：本地需同一 Wi-Fi；跨网络请使用部署域名或内网穿透地址。
+- **SQLite 写锁超时**：高并发写场景建议切换 PostgreSQL（Flyway 迁移与 JPA 配置已就绪）。
+- **后台登录失败**：确认后端已启动，且 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 与当前配置一致。
 
-- 后台登录失败：
-  - 先确认后端 8081 正常启动。
-  - 再检查账号密码是否与 `application.yml` 一致。
+---
 
-- 手机扫码打不开：
-  - 局域网模式：手机与电脑需同一 Wi-Fi。
-  - 跨网模式：使用公网可达的穿透/部署地址。
-
-## 备注
-
-本 README 以当前项目代码实现为准，若后续新增业务流程，请同步更新本文档。
+如新增业务功能，请同步更新本 README 与相关接口文档。
