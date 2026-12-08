@@ -46,6 +46,9 @@ public class OrderSettlementService {
         order.setPaymentMethod(paymentMethod);
         order.setPaymentAttemptId(null);
         order.setPaymentStartedAt(null);
-        return orderRepository.save(order);
+        Order saved = orderRepository.save(order);
+        // 事务提交后实体会变为游离态，先初始化明细，供外层组装响应使用
+        saved.getItems().size();
+        return saved;
     }
 }
