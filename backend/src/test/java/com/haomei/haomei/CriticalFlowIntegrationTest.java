@@ -15,6 +15,8 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -370,6 +372,43 @@ class CriticalFlowIntegrationTest {
         assertEquals(false, table.get("inUse").asBoolean());
     }
 
+    @Test
+    @DisplayName("支付后今日统计的营业额与订单数增加")
+    void todayStatsIncreaseAfterPayment() throws Exception {
+        String token = adminToken();
+        JsonNode before = todayStats(token);
+        BigDecimal revenueBefore = before.get("revenue").decimalValue();
+        long paidBefore = before.get("paidOrders").asLong();
+        long totalBefore = before.get("totalOrders").asLong();
+
+        String tableToken = tableToken(2);
+        String createdBody = mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(orderBody(tableToken))
+                        .header("Idempotency-Key", "it-today-stats"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode created = objectMapper.readTree(createdBody);
+        long orderId = created.get("id").asLong();
+        BigDecimal amount = created.get("amount").decimalValue();
+
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        confirmPay(orderId, tableToken, attemptId, true);
+
+        JsonNode after = todayStats(token);
+        BigDecimal revenueAfter = after.get("revenue").decimalValue();
+        long paidAfter = after.get("paidOrders").asLong();
+        long totalAfter = after.get("totalOrders").asLong();
+
+        assertEquals(0, revenueAfter.compareTo(revenueBefore.add(amount)), "营业额应增加该订单金额");
+        assertEquals(paidBefore + 1, paidAfter);
+        assertEquals(totalBefore + 1, totalAfter);
+        assertEquals(0, after.get("averageOrderValue").decimalValue()
+                .compareTo(revenueAfter.divide(BigDecimal.valueOf(paidAfter), 2, RoundingMode.HALF_UP)));
+    }
+
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
         String body = mvc.perform(post("/api/orders/" + orderId + "/pay/start")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -409,6 +448,15 @@ class CriticalFlowIntegrationTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body).get("token").asText();
+    }
+
+    private JsonNode todayStats(String token) throws Exception {
+        String body = mvc.perform(get("/api/admin/stats/today").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
     }
 
     private JsonNode tables(String token) throws Exception {

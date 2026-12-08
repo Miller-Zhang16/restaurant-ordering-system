@@ -7,7 +7,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -34,6 +37,14 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
 
     List<Order> findByStatusAndPaidFalseAndPaymentExpiresAtBeforeAndPaymentStatusNot(
             OrderStatus status, Instant expiresAt, PaymentStatus paymentStatus);
+
+    @Query("select coalesce(sum(o.amount), 0) from Order o "
+            + "where o.paid = true and o.createdAt >= :start and o.createdAt < :end")
+    BigDecimal sumPaidAmountBetween(@Param("start") Instant start, @Param("end") Instant end);
+
+    long countByPaidTrueAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(Instant start, Instant end);
+
+    long countByCreatedAtGreaterThanEqualAndCreatedAtLessThan(Instant start, Instant end);
 
     Page<Order> findAllByOrderByCreatedAtDesc(Pageable pageable);
 

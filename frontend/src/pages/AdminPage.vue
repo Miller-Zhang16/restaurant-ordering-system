@@ -31,6 +31,29 @@
         <button class="danger" @click="logout">退出登录</button>
       </div>
 
+      <!-- 今日经营统计 -->
+      <section class="panel" style="margin-bottom:12px;">
+        <h2>今日经营</h2>
+        <div class="stats-grid">
+          <div class="stat">
+            <div class="stat-label">营业额</div>
+            <div class="stat-value">¥ {{ todayStats?.revenue ?? '0.00' }}</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">已支付订单</div>
+            <div class="stat-value">{{ todayStats?.paidOrders ?? 0 }}</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">今日订单</div>
+            <div class="stat-value">{{ todayStats?.totalOrders ?? 0 }}</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">客单价</div>
+            <div class="stat-value">¥ {{ todayStats?.averageOrderValue ?? '0.00' }}</div>
+          </div>
+        </div>
+      </section>
+
       <!-- 10桌状态总览 -->
       <section class="panel" style="margin-bottom:12px;">
         <h2>桌台状态</h2>
@@ -288,6 +311,7 @@ const adminOrderMsg = ref('')
 const adminOrderError = ref('')
 
 const payQr = reactive({ show: false, orderId: null, amount: null, qrDataUrl: '' })
+const todayStats = ref(null)
 
 function ensureEdit(d) {
   if (!edit[d.id]) {
@@ -320,6 +344,7 @@ async function doLogin() {
     await store.fetchAdminDishes()
     await store.fetchAdminOrders()
     await fetchTables()
+    await fetchTodayStats()
     store.connectRealtime('admin')
   } catch (e) {
     const status = e?.response?.status
@@ -349,6 +374,15 @@ function toggleTheme() {
 
 function baseUrl() {
   return window.location.origin.replace(/\/$/, '')
+}
+
+async function fetchTodayStats() {
+  try {
+    const { data } = await api.get('/api/admin/stats/today')
+    todayStats.value = data
+  } catch (e) {
+    // 统计失败不影响主流程
+  }
 }
 
 async function fetchTables() {
@@ -625,6 +659,7 @@ onMounted(async () => {
       await store.fetchAdminDishes()
       await store.fetchAdminOrders()
       await fetchTables()
+      await fetchTodayStats()
     }
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '加载失败'
@@ -641,6 +676,7 @@ watch(
     if (orderRefreshDebounce) clearTimeout(orderRefreshDebounce)
     orderRefreshDebounce = setTimeout(async () => {
       await fetchTables()
+      await fetchTodayStats()
       if (focusTable.value) {
         const updated = tables.value.find(t => t.tableNo === focusTable.value.tableNo)
         if (updated && !updated.inUse) {
@@ -659,7 +695,10 @@ watch(
 let tableRefreshTimer = null
 onMounted(() => {
   tableRefreshTimer = setInterval(() => {
-    if (isAuthed.value) fetchTables().catch(() => {})
+    if (isAuthed.value) {
+      fetchTables().catch(() => {})
+      fetchTodayStats()
+    }
   }, 30000)
 })
 import { onUnmounted } from 'vue'
@@ -725,6 +764,14 @@ onUnmounted(() => {
   padding: 9px 15px; border: 1px solid #dbeafe; border-radius: 10px; background: #eff6ff;
 }
 .switch-link:hover { background: #dbeafe; }
+
+.stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 10px; }
+.stat {
+  border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+}
+.stat-label { font-size: 12px; color: #64748b; }
+.stat-value { margin-top: 6px; font-size: 20px; font-weight: 800; color: #0f172a; }
 
 .status-overview { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
 .status-card {
@@ -951,6 +998,7 @@ button.danger { border-color: #ef4444; color: #ef4444; }
 
 @media (max-width: 1100px) {
   .grid { grid-template-columns: 1fr; }
+  .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .status-overview { grid-template-columns: repeat(2, 1fr); }
   .order-dish-grid { grid-template-columns: 1fr; }
 }
