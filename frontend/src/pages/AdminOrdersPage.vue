@@ -29,12 +29,18 @@
           v-model.trim="keyword"
           class="filter-input keyword-input"
           type="text"
-          placeholder="订单号 / 桌号"
+          placeholder="订单号 / 桌号 / 顾客"
           @keyup.enter="applyFilters"
         />
         <input v-model="from" class="filter-input" type="date" @change="applyFilters" />
         <span class="date-sep">至</span>
         <input v-model="to" class="filter-input" type="date" @change="applyFilters" />
+        <div class="quick-group">
+          <button class="quick-btn" :class="{ active: activeRange === 'today' }" @click="applyQuickRange(1)">今天</button>
+          <button class="quick-btn" :class="{ active: activeRange === '7d' }" @click="applyQuickRange(7)">近 7 天</button>
+          <button class="quick-btn" :class="{ active: activeRange === '30d' }" @click="applyQuickRange(30)">近 30 天</button>
+          <button class="quick-btn" :disabled="!from && !to" @click="clearRange">清除日期</button>
+        </div>
         <select v-model="sort" class="sort-select" @change="applyFilters">
           <option value="createdAt,desc">时间（新→旧）</option>
           <option value="createdAt,asc">时间（旧→新）</option>
@@ -57,11 +63,27 @@
     </header>
 
     <div v-if="error" class="error">{{ error }}</div>
+    <div v-if="notice" class="notice">{{ notice }}</div>
+
+    <div v-if="selectedIds.length" class="batch-bar">
+      <span>已选 <b>{{ selectedIds.length }}</b> 笔未完成订单</span>
+      <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
+      <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
+      <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
+    </div>
 
     <section class="panel">
       <table v-if="orders.length">
         <thead>
           <tr>
+            <th class="check-col">
+              <input
+                type="checkbox"
+                :checked="allSelected"
+                :disabled="!selectableOrders.length || batchLoading"
+                @change="toggleAll"
+              />
+            </th>
             <th>订单号</th>
             <th>桌号</th>
             <th>下单时间</th>
@@ -76,6 +98,14 @@
         <tbody>
           <template v-for="o in orders" :key="o.id">
             <tr>
+              <td class="check-col" data-label="选择">
+                <input
+                  type="checkbox"
+                  :checked="isSelected(o.id)"
+                  :disabled="isFinalStatus(o.status) || batchLoading"
+                  @change="toggleSelect(o.id)"
+                />
+              </td>
               <td data-label="订单号">#{{ o.id }}</td>
               <td data-label="桌号">{{ o.tableNo }}</td>
               <td data-label="下单时间">{{ formatTime(o.createdAt) }}</td>
@@ -97,7 +127,7 @@
               </td>
             </tr>
             <tr v-if="expanded[o.id]" class="detail-row">
-              <td colspan="9">
+              <td colspan="10">
                 <div class="detail">
                   <div v-for="(item, idx) in o.items" :key="idx" class="item">
                     {{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）
@@ -111,6 +141,9 @@
                     <span>已支付：{{ o.paid ? '是' : '否' }}</span>
                     <span v-if="o.paymentStartedAt">支付发起：{{ formatTime(o.paymentStartedAt) }}</span>
                     <span v-if="o.paymentAttemptId">支付单号：{{ o.paymentAttemptId }}</span>
+                  </div>
+                  <div class="detail-actions">
+                    <button class="small-btn primary-btn" @click="openReceipt(o.id)">查看小票</button>
                   </div>
                 </div>
               </td>
@@ -127,16 +160,55 @@
       <span>第 {{ page + 1 }} / {{ Math.max(totalPages, 1) }} 页</span>
       <button :disabled="page >= totalPages - 1 || loading" @click="goNext">下一页</button>
     </div>
+
+    <div v-if="receiptOpen" class="receipt-overlay" @click.self="closeReceipt">
+      <div class="receipt-card">
+        <div class="receipt-head">
+          <h2>订单小票</h2>
+          <button class="close-btn" @click="closeReceipt">×</button>
+        </div>
+        <div v-if="receiptLoading" class="empty">加载中...</div>
+        <div v-else-if="receipt" class="receipt-print-area">
+          <div class="receipt-title">好美餐厅</div>
+          <div class="receipt-meta">
+            <span>订单号：#{{ receipt.id }}</span>
+            <span>桌号：{{ receipt.tableNo }}</span>
+            <span>时间：{{ formatTime(receipt.createdAt) }}</span>
+            <span v-if="receipt.customerName">顾客：{{ receipt.customerName }}</span>
+            <span>人数：{{ receipt.diners }}</span>
+          </div>
+          <div class="receipt-items">
+            <div v-for="(item, idx) in receipt.items" :key="idx" class="receipt-item">
+              <span class="name">{{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）</span>
+              <span class="qty">× {{ item.quantity }}</span>
+              <span class="amt">¥ {{ item.totalPrice }}</span>
+            </div>
+          </div>
+          <div class="receipt-total">合计：¥ {{ receipt.amount }}</div>
+          <div class="receipt-meta">
+            <span>支付方式：{{ payMethodLabel(receipt.paymentMethod) }}</span>
+            <span>支付状态：{{ paymentLabel(receipt.paymentStatus) }}</span>
+            <span>订单状态：{{ statusLabel(receipt.status) }}</span>
+          </div>
+          <div v-if="receipt.remark" class="muted">备注：{{ receipt.remark }}</div>
+        </div>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="closeReceipt">关闭</button>
+          <button class="small-btn primary-btn" :disabled="receiptLoading || !receipt" @click="printReceipt">打印</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../services/api.js'
 import { useHaomeiStore } from '../store/haomei.js'
 
 const router = useRouter()
+const route = useRoute()
 const store = useHaomeiStore()
 const orders = ref([])
 const total = ref(0)
@@ -153,8 +225,17 @@ const loading = ref(false)
 const exporting = ref(false)
 const actingId = ref(null)
 const error = ref('')
+const notice = ref('')
 const expanded = ref({})
 const summary = ref(null)
+const selectedIds = ref([])
+const batchLoading = ref(false)
+const receiptOpen = ref(false)
+const receiptLoading = ref(false)
+const receipt = ref(null)
+
+const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
+const allowedSizes = [10, 20, 50]
 
 const statusLabels = {
   WAIT_PAY: '待支付',
@@ -200,6 +281,53 @@ function formatTime(value) {
   return new Date(value).toLocaleString()
 }
 
+function fmtDate(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const selectableOrders = computed(() => orders.value.filter((o) => !isFinalStatus(o.status)))
+
+const allSelected = computed(
+  () =>
+    selectableOrders.value.length > 0 &&
+    selectableOrders.value.every((o) => selectedIds.value.includes(o.id))
+)
+
+const activeRange = computed(() => {
+  if (!from.value || !to.value) return ''
+  const now = new Date()
+  if (to.value !== fmtDate(now)) return ''
+  if (from.value === fmtDate(now)) return 'today'
+  const start7 = new Date(now)
+  start7.setDate(now.getDate() - 6)
+  if (from.value === fmtDate(start7)) return '7d'
+  const start30 = new Date(now)
+  start30.setDate(now.getDate() - 29)
+  if (from.value === fmtDate(start30)) return '30d'
+  return ''
+})
+
+function isSelected(id) {
+  return selectedIds.value.includes(id)
+}
+
+function toggleSelect(id) {
+  const index = selectedIds.value.indexOf(id)
+  if (index >= 0) selectedIds.value.splice(index, 1)
+  else selectedIds.value.push(id)
+}
+
+function toggleAll(event) {
+  selectedIds.value = event.target.checked ? selectableOrders.value.map((o) => o.id) : []
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
 function filterParams() {
   const params = {}
   if (status.value) params.status = status.value
@@ -210,15 +338,47 @@ function filterParams() {
   return params
 }
 
+function syncQuery() {
+  const query = {}
+  if (status.value) query.status = status.value
+  if (paymentStatus.value) query.paymentStatus = paymentStatus.value
+  if (keyword.value) query.keyword = keyword.value
+  if (from.value) query.from = from.value
+  if (to.value) query.to = to.value
+  if (sort.value !== 'createdAt,desc') query.sort = sort.value
+  if (size.value !== 20) query.size = String(size.value)
+  if (page.value > 0) query.page = String(page.value)
+  router.replace({ path: '/admin/orders', query }).catch(() => {})
+}
+
+function initFromQuery() {
+  const q = route.query
+  status.value = typeof q.status === 'string' ? q.status : ''
+  paymentStatus.value = typeof q.paymentStatus === 'string' ? q.paymentStatus : ''
+  keyword.value = typeof q.keyword === 'string' ? q.keyword : ''
+  from.value = typeof q.from === 'string' ? q.from : ''
+  to.value = typeof q.to === 'string' ? q.to : ''
+  if (typeof q.sort === 'string' && allowedSorts.includes(q.sort)) sort.value = q.sort
+  const sizeNum = Number(q.size)
+  if (allowedSizes.includes(sizeNum)) size.value = sizeNum
+  const pageNum = Number(q.page)
+  if (Number.isInteger(pageNum) && pageNum >= 0) page.value = pageNum
+}
+
 async function fetchOrders() {
   loading.value = true
   error.value = ''
+  syncQuery()
   try {
     const params = { page: page.value, size: size.value, sort: sort.value, ...filterParams() }
     const { data } = await api.get('/api/admin/orders', { params })
     orders.value = data?.items || []
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
+    const visibleIds = new Set(
+      orders.value.filter((o) => !isFinalStatus(o.status)).map((o) => o.id)
+    )
+    selectedIds.value = selectedIds.value.filter((id) => visibleIds.has(id))
     fetchOrderSummary()
   } catch (e) {
     if (e?.response?.status === 401) {
@@ -287,6 +447,7 @@ async function exportCsv() {
 function applyFilters() {
   page.value = 0
   expanded.value = {}
+  notice.value = ''
   fetchOrders()
 }
 
@@ -309,6 +470,85 @@ function goNext() {
   if (page.value >= totalPages.value - 1) return
   page.value += 1
   fetchOrders()
+}
+
+function applyQuickRange(days) {
+  const end = new Date()
+  const start = new Date()
+  start.setDate(end.getDate() - (days - 1))
+  from.value = fmtDate(start)
+  to.value = fmtDate(end)
+  applyFilters()
+}
+
+function clearRange() {
+  from.value = ''
+  to.value = ''
+  applyFilters()
+}
+
+async function batchUpdate(nextStatus) {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  const action = nextStatus === 'COMPLETED' ? '完成' : '取消'
+  if (!window.confirm(`确认批量${action} ${ids.length} 笔订单？`)) return
+
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  let success = 0
+  const failed = []
+  for (const id of ids) {
+    try {
+      await api.patch(`/api/admin/orders/${id}/status`, { status: nextStatus })
+      success += 1
+    } catch (e) {
+      if (e?.response?.status === 401) {
+        batchLoading.value = false
+        router.replace('/admin')
+        return
+      }
+      failed.push(id)
+    }
+  }
+
+  clearSelection()
+  batchLoading.value = false
+  await fetchOrders()
+  if (failed.length) {
+    error.value = `批量${action}完成 ${success} 笔，失败 ${failed.length} 笔（#${failed.join(', #')}）`
+  } else {
+    notice.value = `批量${action}成功 ${success} 笔`
+  }
+}
+
+async function openReceipt(orderId) {
+  receiptOpen.value = true
+  receiptLoading.value = true
+  receipt.value = null
+  error.value = ''
+  try {
+    const { data } = await api.get(`/api/admin/orders/${orderId}/receipt`)
+    receipt.value = data
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载小票失败'
+    receiptOpen.value = false
+  } finally {
+    receiptLoading.value = false
+  }
+}
+
+function closeReceipt() {
+  receiptOpen.value = false
+  receipt.value = null
+}
+
+function printReceipt() {
+  window.print()
 }
 
 function toggle(id) {
@@ -339,6 +579,7 @@ onMounted(() => {
   }
   window.addEventListener('haomei:unauthorized', onUnauthorized)
   store.connectRealtime('admin')
+  initFromQuery()
   fetchOrders()
 })
 
@@ -442,6 +683,157 @@ button:disabled {
   background: #fef2f2;
   color: #b91c1c;
   font-size: 13px;
+}
+
+.notice {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 13px;
+}
+
+.quick-group {
+  display: flex;
+  gap: 6px;
+}
+
+.quick-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.quick-btn.active {
+  border-color: #a5b4fc;
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 8px;
+  background: #eef2ff;
+  font-size: 13px;
+  color: #3730a3;
+}
+
+.check-col {
+  width: 36px;
+  text-align: center;
+}
+
+.check-col input {
+  cursor: pointer;
+}
+
+.detail-actions {
+  margin-top: 4px;
+}
+
+.receipt-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.receipt-card {
+  width: 100%;
+  max-width: 380px;
+  max-height: 86vh;
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+}
+
+.receipt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.receipt-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.close-btn {
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: #6b7280;
+}
+
+.receipt-title {
+  margin-bottom: 8px;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.receipt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.receipt-items {
+  padding: 8px 0;
+  border-top: 1px dashed #d1d5db;
+  border-bottom: 1px dashed #d1d5db;
+}
+
+.receipt-item {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.receipt-item .name {
+  flex: 1;
+}
+
+.receipt-item .qty {
+  color: #6b7280;
+}
+
+.receipt-item .amt {
+  min-width: 64px;
+  text-align: right;
+}
+
+.receipt-total {
+  margin: 8px 0;
+  text-align: right;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.receipt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .panel {
@@ -635,6 +1027,49 @@ tbody tr:hover {
 
   .detail-row td::before {
     content: none;
+  }
+
+  .check-col::before {
+    content: none;
+  }
+}
+</style>
+
+<style>
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible;
+  }
+
+  .receipt-print-area {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    padding: 12px;
+  }
+
+  .receipt-overlay {
+    position: static;
+    background: none;
+    padding: 0;
+  }
+
+  .receipt-card {
+    max-width: none;
+    max-height: none;
+    box-shadow: none;
+    border: none;
+  }
+
+  .receipt-head,
+  .receipt-actions {
+    display: none !important;
   }
 }
 </style>
