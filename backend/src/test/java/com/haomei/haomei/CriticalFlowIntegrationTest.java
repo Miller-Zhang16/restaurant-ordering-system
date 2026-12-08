@@ -290,6 +290,61 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("后台订单支持排序且拒绝非法排序")
+    void adminOrderSortValidation() throws Exception {
+        String token = adminToken();
+
+        double previous = -1;
+        for (JsonNode order : adminOrders(token, "sort=amount,asc&size=100").get("items")) {
+            double amount = order.get("amount").asDouble();
+            assertTrue(amount >= previous, "金额升序应有序");
+            previous = amount;
+        }
+
+        previous = Double.MAX_VALUE;
+        for (JsonNode order : adminOrders(token, "sort=amount,desc&size=100").get("items")) {
+            double amount = order.get("amount").asDouble();
+            assertTrue(amount <= previous, "金额降序应有序");
+            previous = amount;
+        }
+
+        mvc.perform(get("/api/admin/orders").param("sort", "invalid,desc")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("筛选汇总在支付后同步增加")
+    void adminOrderSummaryIncreaseAfterPayment() throws Exception {
+        String token = adminToken();
+        JsonNode before = orderSummary(token, "");
+        BigDecimal revenueBefore = before.get("revenue").decimalValue();
+        long paidBefore = before.get("paidOrders").asLong();
+        long totalBefore = before.get("totalOrders").asLong();
+
+        String tableToken = tableToken(7);
+        String body = mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(orderBody(tableToken))
+                        .header("Idempotency-Key", "it-order-summary"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode created = objectMapper.readTree(body);
+        long orderId = created.get("id").asLong();
+        BigDecimal amount = created.get("amount").decimalValue();
+
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        confirmPay(orderId, tableToken, attemptId, true);
+
+        JsonNode after = orderSummary(token, "");
+        assertEquals(0, after.get("revenue").decimalValue().compareTo(revenueBefore.add(amount)));
+        assertEquals(paidBefore + 1, after.get("paidOrders").asLong());
+        assertEquals(totalBefore + 1, after.get("totalOrders").asLong());
+    }
+
+    @Test
     @DisplayName("后台可导出订单 CSV")
     void adminOrderExportCsv() throws Exception {
         long orderId = createOrder(tableToken(3), "it-export-csv");
@@ -553,6 +608,16 @@ class CriticalFlowIntegrationTest {
     private JsonNode adminOrders(String token, String query) throws Exception {
         String body = mvc.perform(get("/api/admin/orders?" + query)
                         .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
+    private JsonNode orderSummary(String token, String query) throws Exception {
+        String url = "/api/admin/orders/summary" + (query.isEmpty() ? "" : "?" + query);
+        String body = mvc.perform(get(url).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andReturn()
                 .getResponse()

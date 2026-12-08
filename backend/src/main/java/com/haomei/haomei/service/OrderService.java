@@ -4,6 +4,7 @@ import com.haomei.haomei.dto.OrderCreateRequest;
 import com.haomei.haomei.dto.OrderItemCreateRequest;
 import com.haomei.haomei.dto.OrderItemResponse;
 import com.haomei.haomei.dto.OrderResponse;
+import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.dto.TableBillPayFailure;
 import com.haomei.haomei.dto.TableBillPayResult;
@@ -29,6 +30,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -333,11 +335,11 @@ public class OrderService {
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> listOrdersForAdmin(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, int page, int size) {
+            LocalDate from, LocalDate to, String sortOpt, int page, int size) {
         Pageable pageable = PageRequest.of(
                 Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
-                Sort.by(Sort.Direction.DESC, "createdAt"));
+                buildOrderSort(sortOpt));
         return toPageResponse(orderRepository.findAll(
                 buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to), pageable));
     }
@@ -345,10 +347,10 @@ public class OrderService {
     @Transactional(readOnly = true)
     public byte[] exportOrdersCsv(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to) {
+            LocalDate from, LocalDate to, String sortOpt) {
         List<Order> orders = orderRepository.findAll(
                 buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to),
-                Sort.by(Sort.Direction.DESC, "createdAt"));
+                buildOrderSort(sortOpt));
 
         StringBuilder sb = new StringBuilder();
         // BOM 便于 Excel 正确识别 UTF-8 中文
@@ -369,6 +371,52 @@ public class OrderService {
                     .append(csv(order.getRemark())).append('\n');
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Transactional(readOnly = true)
+    public OrderSummaryResponse summarizeOrders(
+            String statusOpt, String paymentStatusOpt, String keywordOpt,
+            LocalDate from, LocalDate to) {
+        List<Order> orders = orderRepository.findAll(
+                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to),
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        BigDecimal revenue = BigDecimal.ZERO;
+        long paidOrders = 0;
+        for (Order order : orders) {
+            if (order.isPaid()) {
+                revenue = revenue.add(order.getAmount());
+                paidOrders++;
+            }
+        }
+        revenue = revenue.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal average = paidOrders == 0
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : revenue.divide(BigDecimal.valueOf(paidOrders), 2, RoundingMode.HALF_UP);
+        return new OrderSummaryResponse(revenue, paidOrders, orders.size(), average);
+    }
+
+    private Sort buildOrderSort(String sortOpt) {
+        if (sortOpt == null || sortOpt.isBlank()) {
+            return Sort.by(Sort.Direction.DESC, "createdAt");
+        }
+        String[] parts = sortOpt.trim().split(",");
+        if (parts.length != 2) {
+            throw new IllegalArgumentException("Invalid sort: " + sortOpt);
+        }
+        String field = parts[0].trim();
+        if (!field.equals("createdAt") && !field.equals("amount")) {
+            throw new IllegalArgumentException("Invalid sort field: " + field);
+        }
+        String direction = parts[1].trim().toLowerCase(Locale.ROOT);
+        Sort.Direction dir;
+        if (direction.equals("asc")) {
+            dir = Sort.Direction.ASC;
+        } else if (direction.equals("desc")) {
+            dir = Sort.Direction.DESC;
+        } else {
+            throw new IllegalArgumentException("Invalid sort direction: " + direction);
+        }
+        return Sort.by(dir, field);
     }
 
     private Specification<Order> buildAdminOrderSpec(

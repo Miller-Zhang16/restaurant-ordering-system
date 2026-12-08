@@ -2,6 +2,7 @@ package com.haomei.haomei.controller.admin;
 
 import com.haomei.haomei.dto.OrderResponse;
 import com.haomei.haomei.dto.OrderStatusUpdateRequest;
+import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.service.OrderService;
 import jakarta.validation.Valid;
@@ -30,10 +31,22 @@ public class AdminOrderController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
-        return orderService.listOrdersForAdmin(status, paymentStatus, keyword, from, to, page, size);
+        return orderService.listOrdersForAdmin(status, paymentStatus, keyword, from, to, sort, page, size);
+    }
+
+    @GetMapping("/summary")
+    public OrderSummaryResponse summary(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+    ) {
+        return orderService.summarizeOrders(status, paymentStatus, keyword, from, to);
     }
 
     @GetMapping("/export")
@@ -42,9 +55,10 @@ public class AdminOrderController {
             @RequestParam(required = false) String paymentStatus,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String sort
     ) {
-        byte[] csv = orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to);
+        byte[] csv = orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to, sort);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"orders.csv\"")
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))

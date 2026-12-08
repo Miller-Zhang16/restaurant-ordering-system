@@ -4,8 +4,8 @@
       <div>
         <h1>订单历史</h1>
         <p class="sub">共 {{ total }} 笔订单</p>
-        <p v-if="rangeSummary" class="range-line">
-          区间营业额 <b>¥ {{ rangeSummary.revenue }}</b> · 已支付 {{ rangeSummary.paidOrders }} 单 · 总订单 {{ rangeSummary.totalOrders }} 单
+        <p v-if="summary" class="range-line">
+          筛选汇总：营业额 <b>¥ {{ summary.revenue }}</b> · 已支付 {{ summary.paidOrders }} 单 · 总订单 {{ summary.totalOrders }} 单 · 客单价 <b>¥ {{ summary.averageOrderValue }}</b>
         </p>
       </div>
       <div class="actions">
@@ -35,6 +35,17 @@
         <input v-model="from" class="filter-input" type="date" @change="applyFilters" />
         <span class="date-sep">至</span>
         <input v-model="to" class="filter-input" type="date" @change="applyFilters" />
+        <select v-model="sort" class="sort-select" @change="applyFilters">
+          <option value="createdAt,desc">时间（新→旧）</option>
+          <option value="createdAt,asc">时间（旧→新）</option>
+          <option value="amount,desc">金额（高→低）</option>
+          <option value="amount,asc">金额（低→高）</option>
+        </select>
+        <select v-model.number="size" class="size-select" @change="applyFilters">
+          <option :value="10">每页 10 条</option>
+          <option :value="20">每页 20 条</option>
+          <option :value="50">每页 50 条</option>
+        </select>
         <button @click="applyFilters" :disabled="loading">查询</button>
         <button @click="resetFilters" :disabled="loading">重置</button>
         <button @click="fetchOrders" :disabled="loading">刷新</button>
@@ -65,21 +76,21 @@
         <tbody>
           <template v-for="o in orders" :key="o.id">
             <tr>
-              <td>#{{ o.id }}</td>
-              <td>{{ o.tableNo }}</td>
-              <td>{{ formatTime(o.createdAt) }}</td>
-              <td>{{ o.diners }}</td>
-              <td>¥ {{ o.amount }}</td>
-              <td>{{ paymentLabel(o.paymentStatus) }}</td>
-              <td><span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span></td>
-              <td class="row-actions">
+              <td data-label="订单号">#{{ o.id }}</td>
+              <td data-label="桌号">{{ o.tableNo }}</td>
+              <td data-label="下单时间">{{ formatTime(o.createdAt) }}</td>
+              <td data-label="人数">{{ o.diners }}</td>
+              <td data-label="金额">¥ {{ o.amount }}</td>
+              <td data-label="支付状态">{{ paymentLabel(o.paymentStatus) }}</td>
+              <td data-label="订单状态"><span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span></td>
+              <td class="row-actions" data-label="操作">
                 <template v-if="!isFinalStatus(o.status)">
                   <button class="small-btn primary-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'COMPLETED')">完成</button>
                   <button class="small-btn danger-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'CANCELLED')">取消</button>
                 </template>
                 <span v-else class="muted">--</span>
               </td>
-              <td>
+              <td data-label="详情">
                 <button class="detail-btn" @click="toggle(o.id)">
                   {{ expanded[o.id] ? '收起' : '详情' }}
                 </button>
@@ -120,16 +131,19 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../services/api.js'
+import { useHaomeiStore } from '../store/haomei.js'
 
 const router = useRouter()
+const store = useHaomeiStore()
 const orders = ref([])
 const total = ref(0)
 const totalPages = ref(0)
 const page = ref(0)
-const size = 20
+const size = ref(20)
+const sort = ref('createdAt,desc')
 const status = ref('')
 const paymentStatus = ref('')
 const keyword = ref('')
@@ -140,7 +154,7 @@ const exporting = ref(false)
 const actingId = ref(null)
 const error = ref('')
 const expanded = ref({})
-const rangeSummary = ref(null)
+const summary = ref(null)
 
 const statusLabels = {
   WAIT_PAY: '待支付',
@@ -200,12 +214,12 @@ async function fetchOrders() {
   loading.value = true
   error.value = ''
   try {
-    const params = { page: page.value, size, ...filterParams() }
+    const params = { page: page.value, size: size.value, sort: sort.value, ...filterParams() }
     const { data } = await api.get('/api/admin/orders', { params })
     orders.value = data?.items || []
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
-    fetchRangeSummary()
+    fetchOrderSummary()
   } catch (e) {
     if (e?.response?.status === 401) {
       router.replace('/admin')
@@ -217,18 +231,12 @@ async function fetchOrders() {
   }
 }
 
-async function fetchRangeSummary() {
-  if (!from.value || !to.value) {
-    rangeSummary.value = null
-    return
-  }
+async function fetchOrderSummary() {
   try {
-    const { data } = await api.get('/api/admin/stats/range', {
-      params: { from: from.value, to: to.value }
-    })
-    rangeSummary.value = data
+    const { data } = await api.get('/api/admin/orders/summary', { params: filterParams() })
+    summary.value = data
   } catch (e) {
-    rangeSummary.value = null
+    summary.value = null
   }
 }
 
@@ -256,7 +264,7 @@ async function exportCsv() {
   error.value = ''
   try {
     const { data } = await api.get('/api/admin/orders/export', {
-      params: filterParams(),
+      params: { sort: sort.value, ...filterParams() },
       responseType: 'blob'
     })
     const url = URL.createObjectURL(data)
@@ -311,17 +319,33 @@ function onUnauthorized() {
   router.replace('/admin')
 }
 
+// 订单实时变化（WebSocket 推送到 store）时自动刷新，400ms 去抖
+let orderRefreshTimer = null
+const stopOrderWatch = watch(
+  () => store.adminOrders,
+  () => {
+    if (orderRefreshTimer) clearTimeout(orderRefreshTimer)
+    orderRefreshTimer = setTimeout(() => {
+      fetchOrders()
+    }, 400)
+  },
+  { deep: true }
+)
+
 onMounted(() => {
   if (!localStorage.getItem('haomei_admin_token')) {
     router.replace('/admin')
     return
   }
   window.addEventListener('haomei:unauthorized', onUnauthorized)
+  store.connectRealtime('admin')
   fetchOrders()
 })
 
 onUnmounted(() => {
   window.removeEventListener('haomei:unauthorized', onUnauthorized)
+  stopOrderWatch()
+  if (orderRefreshTimer) clearTimeout(orderRefreshTimer)
 })
 </script>
 
@@ -548,5 +572,69 @@ tbody tr:hover {
   margin-top: 16px;
   font-size: 13px;
   color: #6b7280;
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: 16px 12px;
+  }
+
+  .head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .actions {
+    justify-content: flex-start;
+  }
+
+  table,
+  thead,
+  tbody,
+  tr,
+  td {
+    display: block;
+    width: 100%;
+  }
+
+  thead {
+    display: none;
+  }
+
+  tbody tr {
+    padding: 10px 12px;
+    border-bottom: 1px solid #e5e7eb;
+  }
+
+  td {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+    border: none;
+    white-space: normal;
+  }
+
+  td::before {
+    content: attr(data-label);
+    min-width: 76px;
+    flex-shrink: 0;
+    color: #6b7280;
+  }
+
+  .detail-row {
+    padding: 0 12px 10px;
+  }
+
+  .detail-row td {
+    display: block;
+    background: #fafafa;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+
+  .detail-row td::before {
+    content: none;
+  }
 }
 </style>
