@@ -288,6 +288,10 @@ function fmtDate(date) {
   return `${y}-${m}-${d}`
 }
 
+function isRangeInvalid() {
+  return Boolean(from.value && to.value && from.value > to.value)
+}
+
 const selectableOrders = computed(() => orders.value.filter((o) => !isFinalStatus(o.status)))
 
 const allSelected = computed(
@@ -366,6 +370,10 @@ function initFromQuery() {
 }
 
 async function fetchOrders() {
+  if (isRangeInvalid()) {
+    error.value = '开始日期不能晚于结束日期'
+    return
+  }
   loading.value = true
   error.value = ''
   syncQuery()
@@ -420,6 +428,10 @@ async function updateStatus(order, nextStatus) {
 }
 
 async function exportCsv() {
+  if (isRangeInvalid()) {
+    error.value = '开始日期不能晚于结束日期'
+    return
+  }
   exporting.value = true
   error.value = ''
   try {
