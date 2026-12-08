@@ -4,6 +4,9 @@
       <div>
         <h1>订单历史</h1>
         <p class="sub">共 {{ total }} 笔订单</p>
+        <p v-if="rangeSummary" class="range-line">
+          区间营业额 <b>¥ {{ rangeSummary.revenue }}</b> · 已支付 {{ rangeSummary.paidOrders }} 单 · 总订单 {{ rangeSummary.totalOrders }} 单
+        </p>
       </div>
       <div class="actions">
         <select v-model="status" class="status-select" @change="applyFilters">
@@ -55,6 +58,7 @@
             <th>金额</th>
             <th>支付状态</th>
             <th>订单状态</th>
+            <th>操作</th>
             <th></th>
           </tr>
         </thead>
@@ -68,6 +72,13 @@
               <td>¥ {{ o.amount }}</td>
               <td>{{ paymentLabel(o.paymentStatus) }}</td>
               <td><span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span></td>
+              <td class="row-actions">
+                <template v-if="!isFinalStatus(o.status)">
+                  <button class="small-btn primary-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'COMPLETED')">完成</button>
+                  <button class="small-btn danger-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'CANCELLED')">取消</button>
+                </template>
+                <span v-else class="muted">--</span>
+              </td>
               <td>
                 <button class="detail-btn" @click="toggle(o.id)">
                   {{ expanded[o.id] ? '收起' : '详情' }}
@@ -75,7 +86,7 @@
               </td>
             </tr>
             <tr v-if="expanded[o.id]" class="detail-row">
-              <td colspan="8">
+              <td colspan="9">
                 <div class="detail">
                   <div v-for="(item, idx) in o.items" :key="idx" class="item">
                     {{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）
@@ -83,6 +94,13 @@
                   </div>
                   <div v-if="o.customerName" class="muted">顾客：{{ o.customerName }}</div>
                   <div v-if="o.remark" class="muted">备注：{{ o.remark }}</div>
+                  <div class="pay-meta">
+                    <span>支付方式：{{ payMethodLabel(o.paymentMethod) }}</span>
+                    <span>支付状态：{{ paymentLabel(o.paymentStatus) }}</span>
+                    <span>已支付：{{ o.paid ? '是' : '否' }}</span>
+                    <span v-if="o.paymentStartedAt">支付发起：{{ formatTime(o.paymentStartedAt) }}</span>
+                    <span v-if="o.paymentAttemptId">支付单号：{{ o.paymentAttemptId }}</span>
+                  </div>
                 </div>
               </td>
             </tr>
@@ -119,8 +137,10 @@ const from = ref('')
 const to = ref('')
 const loading = ref(false)
 const exporting = ref(false)
+const actingId = ref(null)
 const error = ref('')
 const expanded = ref({})
+const rangeSummary = ref(null)
 
 const statusLabels = {
   WAIT_PAY: '待支付',
@@ -144,6 +164,21 @@ function statusLabel(value) {
 
 function paymentLabel(value) {
   return paymentLabels[value] || value || '--'
+}
+
+const payMethodLabels = {
+  WECHAT: '微信支付',
+  ALIPAY: '支付宝',
+  CASH: '现金',
+  UNPAID: '未支付'
+}
+
+function payMethodLabel(value) {
+  return payMethodLabels[value] || value || '--'
+}
+
+function isFinalStatus(value) {
+  return value === 'COMPLETED' || value === 'CANCELLED'
 }
 
 function formatTime(value) {
@@ -170,6 +205,7 @@ async function fetchOrders() {
     orders.value = data?.items || []
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
+    fetchRangeSummary()
   } catch (e) {
     if (e?.response?.status === 401) {
       router.replace('/admin')
@@ -178,6 +214,40 @@ async function fetchOrders() {
     error.value = e?.response?.data?.message || e?.message || '加载订单失败'
   } finally {
     loading.value = false
+  }
+}
+
+async function fetchRangeSummary() {
+  if (!from.value || !to.value) {
+    rangeSummary.value = null
+    return
+  }
+  try {
+    const { data } = await api.get('/api/admin/stats/range', {
+      params: { from: from.value, to: to.value }
+    })
+    rangeSummary.value = data
+  } catch (e) {
+    rangeSummary.value = null
+  }
+}
+
+async function updateStatus(order, nextStatus) {
+  const action = nextStatus === 'COMPLETED' ? '完成' : '取消'
+  if (!window.confirm(`确认${action}订单 #${order.id}？`)) return
+  actingId.value = order.id
+  error.value = ''
+  try {
+    await api.patch(`/api/admin/orders/${order.id}/status`, { status: nextStatus })
+    await fetchOrders()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || `订单${action}失败`
+  } finally {
+    actingId.value = null
   }
 }
 
@@ -281,6 +351,16 @@ h1 {
   margin: 6px 0 0;
   color: #6b7280;
   font-size: 13px;
+}
+
+.range-line {
+  margin: 6px 0 0;
+  color: #475569;
+  font-size: 13px;
+}
+
+.range-line b {
+  color: #0f172a;
 }
 
 .actions {
@@ -403,6 +483,34 @@ tbody tr:hover {
 .detail-btn {
   padding: 3px 10px;
   font-size: 12px;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.small-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.primary-btn {
+  border-color: #a5b4fc;
+  color: #4338ca;
+}
+
+.danger-btn {
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.pay-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+  color: #6b7280;
 }
 
 .detail-row td {
