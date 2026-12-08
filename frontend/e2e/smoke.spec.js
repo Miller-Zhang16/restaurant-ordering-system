@@ -3,6 +3,14 @@ import { test, expect } from '@playwright/test'
 const API = 'http://localhost:8081'
 const adminPassword = process.env.E2E_ADMIN_PASSWORD || 'admin123'
 
+async function loginAsAdmin(page) {
+  await page.goto('/admin')
+  await page.locator('input[placeholder="admin"]').fill('admin')
+  await page.locator('input[type="password"]').fill(adminPassword)
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('桌台状态')).toBeVisible()
+}
+
 test('顾客扫码点单支付后，后台可查看并完成订单', async ({ page, request }) => {
   // 通过接口获取桌台 token，模拟扫码
   const loginRes = await request.post(`${API}/api/admin/login`, {
@@ -38,12 +46,7 @@ test('顾客扫码点单支付后，后台可查看并完成订单', async ({ pa
   const activeOrders = await ordersRes.json()
   const newestOrderId = activeOrders.items[0].id
 
-  await page.goto('/admin')
-  await page.locator('input[placeholder="admin"]').fill('admin')
-  await page.locator('input[type="password"]').fill(adminPassword)
-  await page.getByRole('button', { name: '登录' }).click()
-
-  await expect(page.getByText('桌台状态')).toBeVisible()
+  await loginAsAdmin(page)
   await page.locator('.status-card')
     .filter({ has: page.getByText(`桌号 ${table.tableNo}`, { exact: true }) })
     .locator('.s-no')
@@ -53,4 +56,23 @@ test('顾客扫码点单支付后，后台可查看并完成订单', async ({ pa
   await expect(orderCard).toBeVisible()
   await orderCard.getByRole('button', { name: '完成' }).click()
   await expect(orderCard).toBeHidden()
+})
+
+test('后台订单历史页可筛选查看', async ({ page }) => {
+  await loginAsAdmin(page)
+  await page.getByRole('link', { name: '订单历史' }).click()
+
+  await expect(page).toHaveURL(/\/admin\/orders$/)
+  await expect(page.getByRole('heading', { name: '订单历史' })).toBeVisible()
+  await expect(page.locator('tbody tr').first()).toBeVisible()
+
+  const responsePromise = page.waitForResponse(
+    (r) => r.url().includes('/api/admin/orders') && r.request().method() === 'GET'
+  )
+  await page.locator('select').selectOption('COMPLETED')
+  await responsePromise
+
+  await expect(page.locator('.error')).toHaveCount(0)
+  await expect(page.getByText('上一页')).toBeVisible()
+  await expect(page.getByText('下一页')).toBeVisible()
 })
