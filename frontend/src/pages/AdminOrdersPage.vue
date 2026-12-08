@@ -35,6 +35,9 @@
         <button @click="applyFilters" :disabled="loading">查询</button>
         <button @click="resetFilters" :disabled="loading">重置</button>
         <button @click="fetchOrders" :disabled="loading">刷新</button>
+        <button class="export-btn" @click="exportCsv" :disabled="exporting || loading">
+          {{ exporting ? '导出中...' : '导出 CSV' }}
+        </button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>
     </header>
@@ -115,6 +118,7 @@ const keyword = ref('')
 const from = ref('')
 const to = ref('')
 const loading = ref(false)
+const exporting = ref(false)
 const error = ref('')
 const expanded = ref({})
 
@@ -147,16 +151,21 @@ function formatTime(value) {
   return new Date(value).toLocaleString()
 }
 
+function filterParams() {
+  const params = {}
+  if (status.value) params.status = status.value
+  if (paymentStatus.value) params.paymentStatus = paymentStatus.value
+  if (keyword.value) params.keyword = keyword.value
+  if (from.value) params.from = from.value
+  if (to.value) params.to = to.value
+  return params
+}
+
 async function fetchOrders() {
   loading.value = true
   error.value = ''
   try {
-    const params = { page: page.value, size }
-    if (status.value) params.status = status.value
-    if (paymentStatus.value) params.paymentStatus = paymentStatus.value
-    if (keyword.value) params.keyword = keyword.value
-    if (from.value) params.from = from.value
-    if (to.value) params.to = to.value
+    const params = { page: page.value, size, ...filterParams() }
     const { data } = await api.get('/api/admin/orders', { params })
     orders.value = data?.items || []
     total.value = data?.total || 0
@@ -169,6 +178,31 @@ async function fetchOrders() {
     error.value = e?.response?.data?.message || e?.message || '加载订单失败'
   } finally {
     loading.value = false
+  }
+}
+
+async function exportCsv() {
+  exporting.value = true
+  error.value = ''
+  try {
+    const { data } = await api.get('/api/admin/orders/export', {
+      params: filterParams(),
+      responseType: 'blob'
+    })
+    const url = URL.createObjectURL(data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `orders-${new Date().toISOString().slice(0, 10)}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = '导出失败，请稍后重试'
+  } finally {
+    exporting.value = false
   }
 }
 

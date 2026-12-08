@@ -29,9 +29,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -336,7 +338,42 @@ public class OrderService {
                 Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
                 Sort.by(Sort.Direction.DESC, "createdAt"));
+        return toPageResponse(orderRepository.findAll(
+                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to), pageable));
+    }
 
+    @Transactional(readOnly = true)
+    public byte[] exportOrdersCsv(
+            String statusOpt, String paymentStatusOpt, String keywordOpt,
+            LocalDate from, LocalDate to) {
+        List<Order> orders = orderRepository.findAll(
+                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to),
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+
+        StringBuilder sb = new StringBuilder();
+        // BOM 便于 Excel 正确识别 UTF-8 中文
+        sb.append('\uFEFF');
+        sb.append("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注\n");
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                .withZone(ZoneId.systemDefault());
+        for (Order order : orders) {
+            sb.append(csv(order.getId())).append(',')
+                    .append(csv(order.getTableNo())).append(',')
+                    .append(csv(formatter.format(order.getCreatedAt()))).append(',')
+                    .append(csv(order.getDiners())).append(',')
+                    .append(csv(order.getAmount() == null ? null : order.getAmount().toPlainString())).append(',')
+                    .append(csv(paymentStatusLabel(order.getPaymentStatus()))).append(',')
+                    .append(csv(orderStatusLabel(order.getStatus()))).append(',')
+                    .append(csv(order.getPaymentMethod())).append(',')
+                    .append(csv(order.getCustomerName())).append(',')
+                    .append(csv(order.getRemark())).append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private Specification<Order> buildAdminOrderSpec(
+            String statusOpt, String paymentStatusOpt, String keywordOpt,
+            LocalDate from, LocalDate to) {
         final OrderStatus status = (statusOpt == null || statusOpt.isBlank()) ? null : parseStatus(statusOpt);
         final PaymentStatus paymentStatus = (paymentStatusOpt == null || paymentStatusOpt.isBlank())
                 ? null : parsePaymentStatus(paymentStatusOpt);
@@ -359,7 +396,7 @@ public class OrderService {
         final Instant start = from == null ? null : from.atStartOfDay(ZoneId.systemDefault()).toInstant();
         final Instant end = to == null ? null : to.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
 
-        Specification<Order> spec = (root, query, cb) -> {
+        return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
@@ -387,8 +424,37 @@ public class OrderService {
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
 
-        return toPageResponse(orderRepository.findAll(spec, pageable));
+    private String csv(Object value) {
+        if (value == null) {
+            return "";
+        }
+        String text = String.valueOf(value);
+        if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {
+            return '"' + text.replace("\"", "\"\"") + '"';
+        }
+        return text;
+    }
+
+    private String paymentStatusLabel(PaymentStatus status) {
+        return switch (status) {
+            case UNPAID -> "未支付";
+            case PAYING -> "支付中";
+            case PAID -> "已支付";
+            case FAILED -> "支付失败";
+            case EXPIRED -> "已超时";
+        };
+    }
+
+    private String orderStatusLabel(OrderStatus status) {
+        return switch (status) {
+            case WAIT_PAY -> "待支付";
+            case PENDING -> "待制作";
+            case COOKING -> "制作中";
+            case COMPLETED -> "已完成";
+            case CANCELLED -> "已取消";
+        };
     }
 
     private Pageable pageRequest(int page, int size) {

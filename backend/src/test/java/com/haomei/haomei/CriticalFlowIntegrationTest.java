@@ -290,6 +290,23 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("后台可导出订单 CSV")
+    void adminOrderExportCsv() throws Exception {
+        long orderId = createOrder(tableToken(3), "it-export-csv");
+
+        String csv = mvc.perform(get("/api/admin/orders/export")
+                        .param("keyword", String.valueOf(orderId))
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        assertTrue(csv.startsWith("\uFEFF订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注"));
+        assertTrue(csv.contains(orderId + ","));
+    }
+
+    @Test
     @DisplayName("非仅小份菜品必须提供大份价格")
     void dishValidationRequiresLargePrice() throws Exception {
         String token = adminToken();
