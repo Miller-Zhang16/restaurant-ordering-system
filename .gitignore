@@ -7,3 +7,5 @@ backend/uploads/
 backend/application-local.yml
 cloudflared.exe
 *.log
+frontend/test-results/
+frontend/playwright-report/

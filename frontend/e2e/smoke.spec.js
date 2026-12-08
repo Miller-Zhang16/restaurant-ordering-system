@@ -1,0 +1,56 @@
+import { test, expect } from '@playwright/test'
+
+const API = 'http://localhost:8081'
+const adminPassword = process.env.E2E_ADMIN_PASSWORD || 'admin123'
+
+test('顾客扫码点单支付后，后台可查看并完成订单', async ({ page, request }) => {
+  // 通过接口获取桌台 token，模拟扫码
+  const loginRes = await request.post(`${API}/api/admin/login`, {
+    data: { username: 'admin', password: adminPassword }
+  })
+  expect(loginRes.ok()).toBeTruthy()
+  const { token: adminToken } = await loginRes.json()
+
+  const authHeader = { Authorization: `Bearer ${adminToken}` }
+  const tablesRes = await request.get(`${API}/api/admin/tables`, { headers: authHeader })
+  const tables = await tablesRes.json()
+  const table = tables[0]
+
+  // 顾客端：填写人数、加菜、下单并模拟支付
+  await page.goto(`/?t=${table.token}`)
+  await page.locator('.modal input[type="number"]').fill('2')
+  await page.getByRole('button', { name: '确定' }).click()
+
+  await expect(page.locator('.dish').first()).toBeVisible()
+  await page.getByRole('button', { name: '小份 +1' }).first().click()
+  await page.getByRole('button', { name: '去付款' }).click()
+
+  await expect(page.getByText('确认付款')).toBeVisible()
+  await page.getByRole('button', { name: /确认支付/ }).click()
+  await expect(page.getByText('支付成功')).toBeVisible({ timeout: 25_000 })
+  await page.getByRole('button', { name: '我知道了' }).click()
+
+  // 后台：登录后选中该桌，确认订单可见并完成
+  const ordersRes = await request.get(
+    `${API}/api/admin/orders/table/${table.tableNo}?activeOnly=true`,
+    { headers: authHeader }
+  )
+  const activeOrders = await ordersRes.json()
+  const newestOrderId = activeOrders.items[0].id
+
+  await page.goto('/admin')
+  await page.locator('input[placeholder="admin"]').fill('admin')
+  await page.locator('input[type="password"]').fill(adminPassword)
+  await page.getByRole('button', { name: '登录' }).click()
+
+  await expect(page.getByText('桌台状态')).toBeVisible()
+  await page.locator('.status-card')
+    .filter({ has: page.getByText(`桌号 ${table.tableNo}`, { exact: true }) })
+    .locator('.s-no')
+    .click()
+
+  const orderCard = page.locator('.order').filter({ hasText: `订单 #${newestOrderId}` })
+  await expect(orderCard).toBeVisible()
+  await orderCard.getByRole('button', { name: '完成' }).click()
+  await expect(orderCard).toBeHidden()
+})
