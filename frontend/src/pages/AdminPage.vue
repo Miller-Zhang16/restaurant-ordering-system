@@ -422,8 +422,10 @@ function canOrderLarge(d) {
 
 async function resetTable(t) {
   try {
-    const { data: orders } = await api.get(`/api/admin/orders/table/${t.tableNo}`)
-    const active = (orders || []).filter(o => ['WAIT_PAY','PENDING','COOKING'].includes(o.status))
+    const { data } = await api.get(`/api/admin/orders/table/${t.tableNo}`, {
+      params: { activeOnly: true, size: 100 }
+    })
+    const active = data?.items || []
     for (const o of active) {
       await api.patch(`/api/admin/orders/${o.id}/status`, { status: 'COMPLETED' })
     }
