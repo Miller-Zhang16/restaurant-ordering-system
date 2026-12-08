@@ -273,6 +273,13 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
+    public OrderResponse getReceiptForAdmin(Long orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
+        return toResponse(order);
+    }
+
+    @Transactional(readOnly = true)
     public List<OrderResponse> listOrdersForTable(Integer tableNo, String statusOpt, boolean activeOnly) {
         List<Order> orders;
         if (activeOnly) {
@@ -459,16 +466,18 @@ public class OrderService {
                 predicates.add(cb.lessThan(root.get("createdAt"), end));
             }
             if (keywordFilter) {
-                if (keywordId == null) {
-                    // 非数字关键词无法匹配订单号/桌号，直接不命中
-                    predicates.add(cb.disjunction());
-                } else if (keywordTableNo != null) {
-                    predicates.add(cb.or(
-                            cb.equal(root.get("id"), keywordId),
-                            cb.equal(root.get("tableNo"), keywordTableNo)));
-                } else {
-                    predicates.add(cb.equal(root.get("id"), keywordId));
+                List<Predicate> keywordPredicates = new ArrayList<>();
+                if (keywordId != null) {
+                    keywordPredicates.add(cb.equal(root.get("id"), keywordId));
+                    if (keywordTableNo != null) {
+                        keywordPredicates.add(cb.equal(root.get("tableNo"), keywordTableNo));
+                    }
                 }
+                // 关键词同时按顾客姓名模糊匹配（数字关键词也保留该能力）
+                keywordPredicates.add(cb.like(
+                        cb.lower(root.get("customerName")),
+                        "%" + rawKeyword.toLowerCase(Locale.ROOT) + "%"));
+                predicates.add(cb.or(keywordPredicates.toArray(new Predicate[0])));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };

@@ -76,6 +76,11 @@ public class AdminOrderController {
         return orderService.listOrdersByTableNo(tableNo, status, activeOnly, page, size);
     }
 
+    @GetMapping("/{id}/receipt")
+    public OrderResponse receipt(@PathVariable Long id) {
+        return orderService.getReceiptForAdmin(id);
+    }
+
     @PatchMapping("/{id}/status")
     public OrderResponse updateStatus(
             @PathVariable Long id,

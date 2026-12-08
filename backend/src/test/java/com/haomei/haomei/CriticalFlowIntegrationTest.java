@@ -290,6 +290,51 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("后台订单关键词支持顾客姓名模糊匹配")
+    void adminOrderKeywordMatchesCustomerName() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(6);
+        String body = mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "tableToken", tableToken,
+                                "diners", 2,
+                                "customerName", "集成测试顾客Pat",
+                                "items", List.of(Map.of("dishId", firstDishId(), "portion", "SMALL", "quantity", 1)))))
+                        .header("Idempotency-Key", "it-keyword-customer-name"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        long orderId = objectMapper.readTree(body).get("id").asLong();
+
+        // 小写关键词也应命中（大小写不敏感）
+        assertTrue(containsOrder(adminOrders(token, "keyword=pat"), orderId));
+        assertFalse(containsOrder(adminOrders(token, "keyword=not-exist-name"), orderId));
+    }
+
+    @Test
+    @DisplayName("管理员可查看任意订单小票")
+    void adminOrderReceipt() throws Exception {
+        long orderId = createOrder(tableToken(2), "it-admin-receipt");
+        String token = adminToken();
+
+        String body = mvc.perform(get("/api/admin/orders/" + orderId + "/receipt")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode receipt = objectMapper.readTree(body);
+        assertEquals(orderId, receipt.get("id").asLong());
+        assertTrue(receipt.get("items").size() > 0);
+
+        mvc.perform(get("/api/admin/orders/999999999/receipt")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("后台订单支持排序且拒绝非法排序")
     void adminOrderSortValidation() throws Exception {
         String token = adminToken();
