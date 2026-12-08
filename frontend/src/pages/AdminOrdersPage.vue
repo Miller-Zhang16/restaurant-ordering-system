@@ -65,11 +65,15 @@
     <div v-if="error" class="error">{{ error }}</div>
     <div v-if="notice" class="notice">{{ notice }}</div>
 
-    <div v-if="selectedIds.length" class="batch-bar">
+    <div class="batch-bar" :class="{ empty: !selectedIds.length }">
       <span>已选 <b>{{ selectedIds.length }}</b> 笔未完成订单</span>
-      <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
-      <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
-      <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
+      <button class="small-btn" :disabled="batchLoading || loading" @click="selectAllFiltered">全选筛选结果</button>
+      <template v-if="selectedIds.length">
+        <button class="small-btn" :disabled="batchLoading" @click="batchUpdate('COOKING')">批量开始制作</button>
+        <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
+        <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
+        <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
+      </template>
     </div>
 
     <section class="panel">
@@ -86,9 +90,13 @@
             </th>
             <th>订单号</th>
             <th>桌号</th>
-            <th>下单时间</th>
+            <th class="sortable" @click="toggleSort('createdAt')">
+              下单时间<span class="sort-indicator">{{ sortIndicator('createdAt') }}</span>
+            </th>
             <th>人数</th>
-            <th>金额</th>
+            <th class="sortable" @click="toggleSort('amount')">
+              金额<span class="sort-indicator">{{ sortIndicator('amount') }}</span>
+            </th>
             <th>支付状态</th>
             <th>订单状态</th>
             <th>操作</th>
@@ -115,6 +123,12 @@
               <td data-label="订单状态"><span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span></td>
               <td class="row-actions" data-label="操作">
                 <template v-if="!isFinalStatus(o.status)">
+                  <button
+                    v-if="o.status === 'PENDING'"
+                    class="small-btn"
+                    :disabled="actingId === o.id"
+                    @click="updateStatus(o, 'COOKING')"
+                  >开始制作</button>
                   <button class="small-btn primary-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'COMPLETED')">完成</button>
                   <button class="small-btn danger-btn" :disabled="actingId === o.id" @click="updateStatus(o, 'CANCELLED')">取消</button>
                 </template>
@@ -129,17 +143,23 @@
             <tr v-if="expanded[o.id]" class="detail-row">
               <td colspan="10">
                 <div class="detail">
-                  <div v-for="(item, idx) in o.items" :key="idx" class="item">
-                    {{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）
-                    × {{ item.quantity }}　¥ {{ item.totalPrice }}
+                  <div class="detail-summary">
+                    <span>下单：{{ formatTime(o.createdAt) }}</span>
+                    <span v-if="o.paymentStartedAt">支付发起：{{ formatTime(o.paymentStartedAt) }}</span>
+                    <span v-if="o.paid">支付完成：{{ payMethodLabel(o.paymentMethod) }}</span>
+                    <span>当前状态：{{ statusLabel(o.status) }}</span>
                   </div>
+                  <div v-for="(item, idx) in o.items" :key="idx" class="item item-line">
+                    <span class="item-name">{{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）</span>
+                    <span class="item-calc">{{ item.quantity }} × ¥ {{ item.unitPrice }} = ¥ {{ item.totalPrice }}</span>
+                  </div>
+                  <div class="detail-total">合计：¥ {{ o.amount }}，共 {{ itemCount(o) }} 件</div>
                   <div v-if="o.customerName" class="muted">顾客：{{ o.customerName }}</div>
                   <div v-if="o.remark" class="muted">备注：{{ o.remark }}</div>
                   <div class="pay-meta">
                     <span>支付方式：{{ payMethodLabel(o.paymentMethod) }}</span>
                     <span>支付状态：{{ paymentLabel(o.paymentStatus) }}</span>
                     <span>已支付：{{ o.paid ? '是' : '否' }}</span>
-                    <span v-if="o.paymentStartedAt">支付发起：{{ formatTime(o.paymentStartedAt) }}</span>
                     <span v-if="o.paymentAttemptId">支付单号：{{ o.paymentAttemptId }}</span>
                   </div>
                   <div class="detail-actions">
@@ -156,9 +176,24 @@
     </section>
 
     <div class="pager">
+      <button :disabled="page <= 0 || loading" @click="goFirst">首页</button>
       <button :disabled="page <= 0 || loading" @click="goPrev">上一页</button>
       <span>第 {{ page + 1 }} / {{ Math.max(totalPages, 1) }} 页</span>
       <button :disabled="page >= totalPages - 1 || loading" @click="goNext">下一页</button>
+      <button :disabled="page >= totalPages - 1 || loading" @click="goLast">末页</button>
+      <span class="page-jump">
+        跳至
+        <input
+          v-model.number="jumpPage"
+          class="page-input"
+          type="number"
+          min="1"
+          :max="Math.max(totalPages, 1)"
+          @keyup.enter="goToPage"
+        />
+        页
+        <button :disabled="loading" @click="goToPage">跳转</button>
+      </span>
     </div>
 
     <div v-if="receiptOpen" class="receipt-overlay" @click.self="closeReceipt">
@@ -233,6 +268,7 @@ const batchLoading = ref(false)
 const receiptOpen = ref(false)
 const receiptLoading = ref(false)
 const receipt = ref(null)
+const jumpPage = ref(null)
 
 const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
 const allowedSizes = [10, 20, 50]
@@ -332,6 +368,24 @@ function clearSelection() {
   selectedIds.value = []
 }
 
+function toggleSort(field) {
+  const [currentField, currentDirection] = sort.value.split(',')
+  sort.value = currentField === field
+    ? `${field},${currentDirection === 'desc' ? 'asc' : 'desc'}`
+    : `${field},desc`
+  applyFilters()
+}
+
+function sortIndicator(field) {
+  const [currentField, currentDirection] = sort.value.split(',')
+  if (currentField !== field) return ''
+  return currentDirection === 'asc' ? '↑' : '↓'
+}
+
+function itemCount(order) {
+  return (order.items || []).reduce((sum, item) => sum + (item.quantity || 0), 0)
+}
+
 function filterParams() {
   const params = {}
   if (status.value) params.status = status.value
@@ -383,10 +437,6 @@ async function fetchOrders() {
     orders.value = data?.items || []
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
-    const visibleIds = new Set(
-      orders.value.filter((o) => !isFinalStatus(o.status)).map((o) => o.id)
-    )
-    selectedIds.value = selectedIds.value.filter((id) => visibleIds.has(id))
     fetchOrderSummary()
   } catch (e) {
     if (e?.response?.status === 401) {
@@ -409,12 +459,13 @@ async function fetchOrderSummary() {
 }
 
 async function updateStatus(order, nextStatus) {
-  const action = nextStatus === 'COMPLETED' ? '完成' : '取消'
+  const action = nextStatus === 'COMPLETED' ? '完成' : nextStatus === 'COOKING' ? '开始制作' : '取消'
   if (!window.confirm(`确认${action}订单 #${order.id}？`)) return
   actingId.value = order.id
   error.value = ''
   try {
     await api.patch(`/api/admin/orders/${order.id}/status`, { status: nextStatus })
+    selectedIds.value = selectedIds.value.filter((id) => id !== order.id)
     await fetchOrders()
   } catch (e) {
     if (e?.response?.status === 401) {
@@ -460,6 +511,7 @@ function applyFilters() {
   page.value = 0
   expanded.value = {}
   notice.value = ''
+  clearSelection()
   fetchOrders()
 }
 
@@ -475,12 +527,41 @@ function resetFilters() {
 function goPrev() {
   if (page.value <= 0) return
   page.value -= 1
+  clearSelection()
   fetchOrders()
 }
 
 function goNext() {
   if (page.value >= totalPages.value - 1) return
   page.value += 1
+  clearSelection()
+  fetchOrders()
+}
+
+function goFirst() {
+  if (page.value <= 0) return
+  page.value = 0
+  clearSelection()
+  fetchOrders()
+}
+
+function goLast() {
+  const last = Math.max(totalPages.value - 1, 0)
+  if (page.value >= last) return
+  page.value = last
+  clearSelection()
+  fetchOrders()
+}
+
+function goToPage() {
+  if (jumpPage.value === null || jumpPage.value === '') return
+  const target = Number(jumpPage.value)
+  if (!Number.isInteger(target)) return
+  const max = Math.max(totalPages.value, 1)
+  const next = Math.min(Math.max(target, 1), max) - 1
+  if (next === page.value) return
+  page.value = next
+  clearSelection()
   fetchOrders()
 }
 
@@ -499,10 +580,35 @@ function clearRange() {
   applyFilters()
 }
 
+async function selectAllFiltered() {
+  if (isRangeInvalid()) {
+    error.value = '开始日期不能晚于结束日期'
+    return
+  }
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.get('/api/admin/orders/actionable-ids', { params: filterParams() })
+    selectedIds.value = Array.isArray(data) ? data : []
+    if (!selectedIds.value.length) {
+      error.value = '当前筛选结果没有可操作的未完成订单'
+    }
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '全选失败，请稍后重试'
+  } finally {
+    batchLoading.value = false
+  }
+}
+
 async function batchUpdate(nextStatus) {
   const ids = [...selectedIds.value]
   if (!ids.length) return
-  const action = nextStatus === 'COMPLETED' ? '完成' : '取消'
+  const action = nextStatus === 'COMPLETED' ? '完成' : nextStatus === 'COOKING' ? '开始制作' : '取消'
   if (!window.confirm(`确认批量${action} ${ids.length} 笔订单？`)) return
 
   batchLoading.value = true
@@ -736,6 +842,27 @@ button:disabled {
   color: #3730a3;
 }
 
+.batch-bar.empty {
+  border-color: #e5e7eb;
+  background: #fff;
+  color: #6b7280;
+}
+
+th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+th.sortable:hover {
+  color: #374151;
+}
+
+.sort-indicator {
+  margin-left: 4px;
+  font-size: 12px;
+  color: #4338ca;
+}
+
 .check-col {
   width: 36px;
   text-align: center;
@@ -953,8 +1080,30 @@ tbody tr:hover {
   font-size: 13px;
 }
 
+.detail-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: #475569;
+}
+
 .item {
   color: #374151;
+}
+
+.item-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.item-calc {
+  color: #6b7280;
+}
+
+.detail-total {
+  font-weight: 600;
 }
 
 .muted {
@@ -972,10 +1121,26 @@ tbody tr:hover {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: 16px;
   font-size: 13px;
   color: #6b7280;
+}
+
+.page-jump {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.page-input {
+  width: 56px;
+  padding: 6px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 13px;
+  text-align: center;
 }
 
 @media (max-width: 720px) {
