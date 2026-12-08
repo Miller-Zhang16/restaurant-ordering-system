@@ -33,3 +33,46 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+
+  e2e:
+    # Playwright 使用 msedge channel，需要 Windows runner（自带 Edge）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Start backend
+        working-directory: backend
+        env:
+          JWT_SECRET: e2e-test-secret-key-0123456789abcdef
+          ADMIN_PASSWORD: '{noop}admin123'
+        run: Start-Process -FilePath "mvn.cmd" -ArgumentList "spring-boot:run" -RedirectStandardOutput backend.log -RedirectStandardError backend.error.log
+      - name: Wait for backend
+        shell: pwsh
+        run: |
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline) {
+            try {
+              $res = Invoke-WebRequest -Uri "http://localhost:8081/api/dishes" -UseBasicParsing -TimeoutSec 3
+              if ($res.StatusCode -eq 200) { exit 0 }
+            } catch {
+              Start-Sleep -Seconds 3
+            }
+          }
+          Write-Error "backend not ready"
+      - name: Run E2E tests
+        working-directory: frontend
+        env:
+          E2E_ADMIN_PASSWORD: admin123
+        run: npx playwright test
