@@ -30,7 +30,10 @@
   - 记录订单处理人，详情、小票与导出均可追溯
   - 支持「全选当前筛选结果」跨页批量处理未完成订单
   - 订单详情：菜品小计、合计、顾客备注、支付信息，以及下单 / 支付完成 / 完成时间线
-  - 小票查看、单张打印与勾选订单批量打印
+  - 小票查看、单张打印与勾选订单批量打印，门店名称 / 地址 / 电话 / 页脚与是否打印明细可配置
+  - 已支付订单支持退款与部分退款，记录退款金额、原因、操作人，展示可退余额与退款记录
+  - 已完成 / 已取消订单可归档与恢复，列表可切换未归档 / 已归档 / 全部
+  - 新订单提示音与桌面通知，可在页面一键开关
   - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码），支持仅导出勾选订单
   - WebSocket 实时刷新，适配移动端布局
 - 菜品管理：新增 / 编辑 / 删除、分类、大小份规格、图片上传
@@ -176,13 +179,16 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `POST /api/admin/login` 登录
 - `GET /api/admin/tables`、`POST /api/admin/tables/{tableNo}/regenerate-token` 桌台管理
 - `GET /api/admin/dishes`、`POST /api/admin/dishes/{id}/image` 菜品与图片
-- `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`page`、`size`）
+- `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`archived`、`page`、`size`）
 - `GET /api/admin/orders/summary` 筛选汇总
 - `GET /api/admin/orders/status-counts` 各状态订单数
 - `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单）
 - `GET /api/admin/orders/actionable-ids` 当前筛选下可批量操作的订单 ID
 - `GET /api/admin/orders/{id}/receipt` 管理员查看小票
 - `PATCH /api/admin/orders/{id}/status` 订单状态流转
+- `POST /api/admin/orders/archive` 批量归档 / 恢复（`ids` 或筛选条件）
+- `GET /api/admin/orders/{id}/refunds`、`POST /api/admin/orders/{id}/refunds` 退款记录与发起退款
+- `GET /api/admin/settings/store`、`PUT /api/admin/settings/store` 门店小票设置
 - `GET /api/admin/stats/today`、`GET /api/admin/stats/range?from=&to=` 经营统计
 
 ## 安全说明

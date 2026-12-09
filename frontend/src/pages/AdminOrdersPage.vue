@@ -25,6 +25,11 @@
           <option value="FAILED">支付失败</option>
           <option value="EXPIRED">已超时</option>
         </select>
+        <select v-model="archivedScope" class="archived-select" @change="applyFilters">
+          <option value="false">未归档</option>
+          <option value="true">已归档</option>
+          <option value="all">全部订单</option>
+        </select>
         <input
           v-model.trim="keyword"
           class="filter-input keyword-input"
@@ -58,6 +63,19 @@
         <button class="export-btn" @click="exportCsv()" :disabled="exporting || loading">
           {{ exporting ? '导出中...' : '导出 CSV' }}
         </button>
+        <button class="small-btn" @click="openStoreSettings">小票设置</button>
+        <button
+          class="small-btn"
+          :class="{ 'alert-on': soundEnabled }"
+          :title="soundEnabled ? '点击关闭新订单提示音' : '点击开启新订单提示音'"
+          @click="toggleSound"
+        >提示音：{{ soundEnabled ? '开' : '关' }}</button>
+        <button
+          class="small-btn"
+          :class="{ 'alert-on': desktopEnabled }"
+          :title="desktopEnabled ? '点击关闭桌面通知' : '点击开启桌面通知'"
+          @click="toggleDesktop"
+        >桌面通知：{{ desktopEnabled ? '开' : '关' }}</button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>
     </header>
@@ -78,17 +96,25 @@
     </div>
 
     <div class="batch-bar" :class="{ empty: !selectedIds.length }">
-      <span>已选 <b>{{ selectedIds.length }}</b> 笔未完成订单</span>
-      <button class="small-btn" :disabled="batchLoading || loading" @click="selectAllFiltered">全选筛选结果</button>
+      <span>已选 <b>{{ selectedIds.length }}</b> 笔订单</span>
+      <button v-if="archivedScope !== 'true'" class="small-btn" :disabled="batchLoading || loading" @click="selectAllFiltered">全选筛选结果</button>
+      <button class="small-btn" :disabled="batchLoading || loading" @click="archiveFiltered">
+        {{ archivedScope === 'true' ? '恢复筛选结果' : '归档筛选结果' }}
+      </button>
       <template v-if="selectedIds.length">
-        <button class="small-btn" :disabled="batchLoading" @click="batchUpdate('COOKING')">批量开始制作</button>
-        <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
-        <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
-        <button class="small-btn" :disabled="batchLoading || printLoading" @click="printSelectedReceipts">
-          {{ printLoading ? '生成中...' : '批量打印小票' }}
-        </button>
+        <template v-if="archivedScope !== 'true'">
+          <button class="small-btn" :disabled="batchLoading" @click="batchUpdate('COOKING')">批量开始制作</button>
+          <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
+          <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
+          <button class="small-btn" :disabled="batchLoading || printLoading" @click="printSelectedReceipts">
+            {{ printLoading ? '生成中...' : '批量打印小票' }}
+          </button>
+        </template>
         <button class="small-btn" :disabled="batchLoading || exporting" @click="exportCsv(selectedIds)">
           {{ exporting ? '导出中...' : '导出选中' }}
+        </button>
+        <button class="small-btn" :disabled="batchLoading" @click="batchArchive(archivedScope !== 'true')">
+          {{ archivedScope === 'true' ? '批量恢复' : '批量归档' }}
         </button>
         <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
       </template>
@@ -128,7 +154,7 @@
                 <input
                   type="checkbox"
                   :checked="isSelected(o.id)"
-                  :disabled="isFinalStatus(o.status) || batchLoading"
+                  :disabled="(!isArchivedView && isFinalStatus(o.status)) || batchLoading"
                   @change="toggleSelect(o.id)"
                 />
               </td>
@@ -136,9 +162,15 @@
               <td data-label="桌号">{{ o.tableNo }}</td>
               <td data-label="下单时间">{{ formatTime(o.createdAt) }}</td>
               <td data-label="人数">{{ o.diners }}</td>
-              <td data-label="金额">¥ {{ o.amount }}</td>
+              <td data-label="金额">
+                ¥ {{ o.amount }}
+                <div v-if="refundedAmount(o) > 0" class="refund-hint">已退 ¥ {{ refundedAmount(o) }}</div>
+              </td>
               <td data-label="支付状态">{{ paymentLabel(o.paymentStatus) }}</td>
-              <td data-label="订单状态"><span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span></td>
+              <td data-label="订单状态">
+                <span class="tag" :class="o.status">{{ statusLabel(o.status) }}</span>
+                <span v-if="o.archived" class="archived-tag">已归档</span>
+              </td>
               <td class="row-actions" data-label="操作">
                 <template v-if="!isFinalStatus(o.status)">
                   <button
@@ -182,9 +214,13 @@
                     <span v-if="o.paymentAttemptId">支付单号：{{ o.paymentAttemptId }}</span>
                     <span v-if="o.handledBy">操作人：{{ o.handledBy }}</span>
                     <span v-if="o.cancelReason">取消原因：{{ o.cancelReason }}</span>
+                    <span v-if="refundedAmount(o) > 0">已退款：¥ {{ refundedAmount(o) }}（可退 ¥ {{ refundableAmount(o) }}）</span>
+                    <span v-if="o.archived">归档时间：{{ formatTime(o.archivedAt) }}</span>
                   </div>
                   <div class="detail-actions">
                     <button class="small-btn primary-btn" @click="openReceipt(o.id)">查看小票</button>
+                    <button v-if="canRefund(o)" class="small-btn danger-btn" @click="openRefund(o)">退款</button>
+                    <button v-if="o.archived" class="small-btn" :disabled="batchLoading" @click="unarchiveOrder(o)">恢复归档</button>
                   </div>
                 </div>
               </td>
@@ -225,7 +261,11 @@
         </div>
         <div v-if="receiptLoading" class="empty">加载中...</div>
         <div v-else-if="receipt" class="receipt-print-area">
-          <div class="receipt-title">好美餐厅</div>
+          <div class="receipt-title">{{ storeSettings.storeName || '好美餐厅' }}</div>
+          <div v-if="storeSettings.address || storeSettings.phone" class="receipt-meta receipt-store-meta">
+            <span v-if="storeSettings.address">{{ storeSettings.address }}</span>
+            <span v-if="storeSettings.phone">电话：{{ storeSettings.phone }}</span>
+          </div>
           <div class="receipt-meta">
             <span>订单号：#{{ receipt.id }}</span>
             <span>桌号：{{ receipt.tableNo }}</span>
@@ -233,7 +273,7 @@
             <span v-if="receipt.customerName">顾客：{{ receipt.customerName }}</span>
             <span>人数：{{ receipt.diners }}</span>
           </div>
-          <div class="receipt-items">
+          <div v-if="storeSettings.showItems" class="receipt-items">
             <div v-for="(item, idx) in receipt.items" :key="idx" class="receipt-item">
               <span class="name">{{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）</span>
               <span class="qty">× {{ item.quantity }}</span>
@@ -241,6 +281,9 @@
             </div>
           </div>
           <div class="receipt-total">合计：¥ {{ receipt.amount }}</div>
+          <div v-if="refundedAmount(receipt) > 0" class="receipt-total refund-total">
+            已退款：¥ {{ refundedAmount(receipt) }}
+          </div>
           <div class="receipt-meta">
             <span>支付方式：{{ payMethodLabel(receipt.paymentMethod) }}</span>
             <span>支付状态：{{ paymentLabel(receipt.paymentStatus) }}</span>
@@ -249,10 +292,96 @@
           </div>
           <div v-if="receipt.remark" class="muted">备注：{{ receipt.remark }}</div>
           <div v-if="receipt.cancelReason" class="muted">取消原因：{{ receipt.cancelReason }}</div>
+          <div v-if="storeSettings.footerText" class="receipt-footer">{{ storeSettings.footerText }}</div>
         </div>
         <div class="receipt-actions">
           <button class="small-btn" @click="closeReceipt">关闭</button>
           <button class="small-btn primary-btn" :disabled="receiptLoading || !receipt" @click="printReceipt">打印</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="refundOpen" class="receipt-overlay" @click.self="closeRefund">
+      <div class="receipt-card refund-card">
+        <div class="receipt-head">
+          <h2>订单退款 #{{ refundOrder?.id }}</h2>
+          <button class="close-btn" @click="closeRefund">×</button>
+        </div>
+        <div v-if="refundOrder" class="refund-summary">
+          <span>订单金额：¥ {{ refundOrder.amount }}</span>
+          <span>已退款：¥ {{ refundedAmount(refundOrder) }}</span>
+          <span>可退余额：¥ {{ refundableAmount(refundOrder) }}</span>
+        </div>
+        <div class="refund-form">
+          <label class="refund-field">
+            退款金额
+            <input
+              v-model="refundAmount"
+              class="filter-input"
+              type="number"
+              min="0.01"
+              step="0.01"
+              :max="refundableAmount(refundOrder)"
+            />
+          </label>
+          <label class="refund-field">
+            退款原因
+            <input v-model.trim="refundReason" class="filter-input" type="text" maxlength="255" placeholder="可选" />
+          </label>
+          <div class="refund-actions">
+            <button class="small-btn" :disabled="refundSubmitting" @click="fillFullRefund">全额退款</button>
+            <button class="small-btn primary-btn" :disabled="refundSubmitting" @click="submitRefund">
+              {{ refundSubmitting ? '提交中...' : '确认退款' }}
+            </button>
+          </div>
+        </div>
+        <div class="refund-history-title">退款记录</div>
+        <div v-if="refundHistoryLoading" class="empty">加载中...</div>
+        <div v-else-if="refundHistory.length" class="refund-history">
+          <div v-for="item in refundHistory" :key="item.id" class="refund-row">
+            <span>{{ formatTime(item.createdAt) }}</span>
+            <span class="refund-amount">¥ {{ item.amount }}</span>
+            <span>{{ item.operator || '--' }}</span>
+            <span class="muted">{{ item.reason || '--' }}</span>
+          </div>
+        </div>
+        <div v-else class="muted">暂无退款记录</div>
+      </div>
+    </div>
+
+    <div v-if="settingsOpen" class="receipt-overlay" @click.self="settingsOpen = false">
+      <div class="receipt-card">
+        <div class="receipt-head">
+          <h2>小票与门店设置</h2>
+          <button class="close-btn" @click="settingsOpen = false">×</button>
+        </div>
+        <div class="settings-form">
+          <label class="refund-field">
+            门店名称
+            <input v-model.trim="settingsForm.storeName" class="filter-input" type="text" maxlength="80" />
+          </label>
+          <label class="refund-field">
+            门店地址
+            <input v-model.trim="settingsForm.address" class="filter-input" type="text" maxlength="255" placeholder="可选" />
+          </label>
+          <label class="refund-field">
+            联系电话
+            <input v-model.trim="settingsForm.phone" class="filter-input" type="text" maxlength="40" placeholder="可选" />
+          </label>
+          <label class="refund-field">
+            页脚标语
+            <input v-model.trim="settingsForm.footerText" class="filter-input" type="text" maxlength="255" placeholder="可选" />
+          </label>
+          <label class="settings-check">
+            <input v-model="settingsForm.showItems" type="checkbox" />
+            小票打印菜品明细
+          </label>
+        </div>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="settingsOpen = false">取消</button>
+          <button class="small-btn primary-btn" :disabled="settingsSaving" @click="saveStoreSettings">
+            {{ settingsSaving ? '保存中...' : '保存设置' }}
+          </button>
         </div>
       </div>
     </div>
@@ -294,6 +423,29 @@ const receiptLoading = ref(false)
 const receipt = ref(null)
 const jumpPage = ref(null)
 const printLoading = ref(false)
+const archivedScope = ref('false')
+const refundOpen = ref(false)
+const refundOrder = ref(null)
+const refundAmount = ref('')
+const refundReason = ref('')
+const refundSubmitting = ref(false)
+const refundHistory = ref([])
+const refundHistoryLoading = ref(false)
+const storeSettings = ref({
+  storeName: '好美餐厅',
+  address: '',
+  phone: '',
+  footerText: '',
+  showItems: true
+})
+const settingsOpen = ref(false)
+const settingsSaving = ref(false)
+const settingsForm = ref({ storeName: '好美餐厅', address: '', phone: '', footerText: '', showItems: true })
+const soundEnabled = ref(false)
+const desktopEnabled = ref(false)
+const ALERT_STORAGE_KEY = 'haomei_admin_alerts'
+const knownOrderIds = new Set()
+let alertsInitialized = false
 
 const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
 const allowedSizes = [10, 20, 50]
@@ -356,7 +508,13 @@ function isRangeInvalid() {
   return Boolean(from.value && to.value && from.value > to.value)
 }
 
-const selectableOrders = computed(() => orders.value.filter((o) => !isFinalStatus(o.status)))
+const isArchivedView = computed(() => archivedScope.value === 'true')
+
+const selectableOrders = computed(() =>
+  isArchivedView.value
+    ? orders.value
+    : orders.value.filter((o) => !isFinalStatus(o.status))
+)
 
 const allSelected = computed(
   () =>
@@ -426,6 +584,7 @@ function filterParams() {
   if (keyword.value) params.keyword = keyword.value
   if (from.value) params.from = from.value
   if (to.value) params.to = to.value
+  params.archived = archivedScope.value
   return params
 }
 
@@ -436,6 +595,7 @@ function syncQuery() {
   if (keyword.value) query.keyword = keyword.value
   if (from.value) query.from = from.value
   if (to.value) query.to = to.value
+  if (archivedScope.value !== 'false') query.archived = archivedScope.value
   if (sort.value !== 'createdAt,desc') query.sort = sort.value
   if (size.value !== 20) query.size = String(size.value)
   if (page.value > 0) query.page = String(page.value)
@@ -454,6 +614,7 @@ function restoreStoredFilters() {
     if (typeof saved.keyword === 'string') keyword.value = saved.keyword
     if (validDate(saved.from)) from.value = saved.from
     if (validDate(saved.to)) to.value = saved.to
+    if (['false', 'true', 'all'].includes(saved.archived)) archivedScope.value = saved.archived
     if (allowedSorts.includes(saved.sort)) sort.value = saved.sort
     const savedSize = Number(saved.size)
     if (allowedSizes.includes(savedSize)) size.value = savedSize
@@ -470,6 +631,7 @@ function saveStoredFilters() {
       keyword: keyword.value,
       from: from.value,
       to: to.value,
+      archived: archivedScope.value,
       sort: sort.value,
       size: size.value
     }))
@@ -480,7 +642,7 @@ function saveStoredFilters() {
 
 function initFromQuery() {
   const q = route.query
-  const hasQuery = ['status', 'paymentStatus', 'keyword', 'from', 'to', 'sort', 'size', 'page']
+  const hasQuery = ['status', 'paymentStatus', 'keyword', 'from', 'to', 'sort', 'size', 'page', 'archived']
     .some((key) => typeof q[key] === 'string')
   if (!hasQuery) {
     restoreStoredFilters()
@@ -491,6 +653,7 @@ function initFromQuery() {
   keyword.value = typeof q.keyword === 'string' ? q.keyword : ''
   from.value = typeof q.from === 'string' ? q.from : ''
   to.value = typeof q.to === 'string' ? q.to : ''
+  archivedScope.value = ['false', 'true', 'all'].includes(q.archived) ? q.archived : 'false'
   if (typeof q.sort === 'string' && allowedSorts.includes(q.sort)) sort.value = q.sort
   const sizeNum = Number(q.size)
   if (allowedSizes.includes(sizeNum)) size.value = sizeNum
@@ -513,6 +676,10 @@ async function fetchOrders() {
     orders.value = data?.items || []
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
+    if (!alertsInitialized) {
+      orders.value.forEach((o) => knownOrderIds.add(o.id))
+      alertsInitialized = true
+    }
     fetchOrderSummary()
     fetchStatusCounts()
   } catch (e) {
@@ -625,6 +792,7 @@ function escapeHtml(value) {
 }
 
 function buildReceiptsHtml(receipts) {
+  const s = storeSettings.value
   const sections = receipts.map((order) => {
     const items = (order.items || []).map((item) => `
       <div class="row">
@@ -634,17 +802,21 @@ function buildReceiptsHtml(receipts) {
       </div>`).join('')
     return `
       <section class="receipt">
-        <h1>好美餐厅</h1>
+        <h1>${escapeHtml(s.storeName || '好美餐厅')}</h1>
+        ${s.address ? `<div class="meta">${escapeHtml(s.address)}</div>` : ''}
+        ${s.phone ? `<div class="meta">电话：${escapeHtml(s.phone)}</div>` : ''}
         <div class="meta">订单号：#${order.id}　桌号：${order.tableNo}　人数：${order.diners}</div>
         <div class="meta">时间：${escapeHtml(formatTime(order.createdAt))}</div>
         ${order.customerName ? `<div class="meta">顾客：${escapeHtml(order.customerName)}</div>` : ''}
-        <div class="items">${items}</div>
+        ${s.showItems ? `<div class="items">${items}</div>` : ''}
         <div class="total">合计：¥ ${escapeHtml(order.amount)}</div>
+        ${refundedAmount(order) > 0 ? `<div class="meta">已退款：¥ ${refundedAmount(order)}</div>` : ''}
         <div class="meta">支付方式：${payMethodLabel(order.paymentMethod)}　支付状态：${paymentLabel(order.paymentStatus)}</div>
         <div class="meta">订单状态：${statusLabel(order.status)}</div>
         ${order.handledBy ? `<div class="meta">操作人：${escapeHtml(order.handledBy)}</div>` : ''}
         ${order.remark ? `<div class="meta">备注：${escapeHtml(order.remark)}</div>` : ''}
         ${order.cancelReason ? `<div class="meta">取消原因：${escapeHtml(order.cancelReason)}</div>` : ''}
+        ${s.footerText ? `<div class="footer">${escapeHtml(s.footerText)}</div>` : ''}
       </section>`
   }).join('')
 
@@ -659,6 +831,7 @@ function buildReceiptsHtml(receipts) {
       .row { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; line-height: 1.7; }
       .dish { flex: 1; }
       .total { font-size: 14px; font-weight: 700; text-align: right; margin: 6px 0; }
+      .footer { margin-top: 8px; text-align: center; font-size: 12px; color: #444; }
       @media print { body { padding: 0; } @page { margin: 6mm; } }
     </style></head><body>${sections}</body></html>`
 }
@@ -716,6 +889,7 @@ function resetFilters() {
   keyword.value = ''
   from.value = ''
   to.value = ''
+  archivedScope.value = 'false'
   applyFilters()
 }
 
@@ -844,6 +1018,286 @@ async function batchUpdate(nextStatus) {
   }
 }
 
+function refundedAmount(order) {
+  return Number(order?.refundedAmount || 0)
+}
+
+function refundableAmount(order) {
+  if (!order) return 0
+  const remain = Number(order.amount || 0) - refundedAmount(order)
+  return Math.max(0, Math.round(remain * 100) / 100)
+}
+
+function canRefund(order) {
+  return Boolean(order?.paid) && refundableAmount(order) > 0
+}
+
+async function openRefund(order) {
+  refundOrder.value = order
+  refundOpen.value = true
+  refundAmount.value = ''
+  refundReason.value = ''
+  refundHistory.value = []
+  refundHistoryLoading.value = true
+  try {
+    const { data } = await api.get(`/api/admin/orders/${order.id}/refunds`)
+    refundHistory.value = Array.isArray(data) ? data : []
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载退款记录失败'
+  } finally {
+    refundHistoryLoading.value = false
+  }
+}
+
+function closeRefund() {
+  refundOpen.value = false
+  refundOrder.value = null
+}
+
+function fillFullRefund() {
+  if (!refundOrder.value) return
+  refundAmount.value = refundableAmount(refundOrder.value).toFixed(2)
+}
+
+async function submitRefund() {
+  if (!refundOrder.value) return
+  const amount = Number(refundAmount.value)
+  const limit = refundableAmount(refundOrder.value)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    error.value = '请输入大于 0 的退款金额'
+    return
+  }
+  if (amount - limit > 0.001) {
+    error.value = `退款金额不能超过可退余额 ¥ ${limit.toFixed(2)}`
+    return
+  }
+  const orderId = refundOrder.value.id
+  refundSubmitting.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.post(`/api/admin/orders/${orderId}/refunds`, {
+      amount,
+      reason: refundReason.value || null
+    })
+    const { data } = await api.get(`/api/admin/orders/${orderId}/refunds`)
+    refundHistory.value = Array.isArray(data) ? data : []
+    refundAmount.value = ''
+    refundReason.value = ''
+    notice.value = `订单 #${orderId} 退款 ¥ ${amount.toFixed(2)} 成功`
+    await fetchOrders()
+    const latest = orders.value.find((o) => o.id === orderId)
+    if (latest) refundOrder.value = latest
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '退款失败'
+  } finally {
+    refundSubmitting.value = false
+  }
+}
+
+async function batchArchive(archived) {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  const action = archived ? '归档' : '恢复'
+  if (!window.confirm(`确认${action} ${ids.length} 笔订单？`)) return
+
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.post('/api/admin/orders/archive', { ids, archived })
+    const updated = Number(data?.updated || 0)
+    clearSelection()
+    await fetchOrders()
+    const skipped = ids.length - updated
+    notice.value = `${action}成功 ${updated} 笔${skipped > 0 ? `，${skipped} 笔进行中订单已跳过` : ''}`
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || `${action}失败`
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function archiveFiltered() {
+  const archived = archivedScope.value !== 'true'
+  const action = archived ? '归档' : '恢复'
+  if (!window.confirm(`确认${action}当前筛选结果中的已完成/已取消订单？`)) return
+
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.post('/api/admin/orders/archive', { ...filterParams(), archived })
+    notice.value = `已${action} ${Number(data?.updated || 0)} 笔订单`
+    clearSelection()
+    await fetchOrders()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || `${action}失败`
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function unarchiveOrder(order) {
+  if (!window.confirm(`确认恢复归档订单 #${order.id}？`)) return
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.post('/api/admin/orders/archive', { ids: [order.id], archived: false })
+    notice.value = `订单 #${order.id} 已恢复`
+    await fetchOrders()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '恢复归档失败'
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+function openStoreSettings() {
+  settingsForm.value = {
+    storeName: storeSettings.value.storeName || '好美餐厅',
+    address: storeSettings.value.address || '',
+    phone: storeSettings.value.phone || '',
+    footerText: storeSettings.value.footerText || '',
+    showItems: storeSettings.value.showItems !== false
+  }
+  settingsOpen.value = true
+}
+
+async function fetchStoreSettings() {
+  try {
+    const { data } = await api.get('/api/admin/settings/store')
+    if (data) storeSettings.value = { ...storeSettings.value, ...data }
+  } catch (e) {
+    if (e?.response?.status === 401) router.replace('/admin')
+  }
+}
+
+async function saveStoreSettings() {
+  if (!settingsForm.value.storeName) {
+    error.value = '门店名称不能为空'
+    return
+  }
+  settingsSaving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.put('/api/admin/settings/store', settingsForm.value)
+    if (data) storeSettings.value = { ...storeSettings.value, ...data }
+    settingsOpen.value = false
+    notice.value = '小票设置已保存'
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '保存小票设置失败'
+  } finally {
+    settingsSaving.value = false
+  }
+}
+
+function loadAlertPrefs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ALERT_STORAGE_KEY) || '{}')
+    soundEnabled.value = Boolean(saved.sound)
+    desktopEnabled.value = Boolean(saved.desktop)
+  } catch (e) {
+    // 本地配置损坏时忽略
+  }
+}
+
+function saveAlertPrefs() {
+  try {
+    localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify({
+      sound: soundEnabled.value,
+      desktop: desktopEnabled.value
+    }))
+  } catch (e) {
+    // 隐私模式等场景写入失败时忽略
+  }
+}
+
+function playBeep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext
+    if (!Ctx) return
+    const ctx = new Ctx()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.value = 880
+    gain.gain.setValueAtTime(0.12, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5)
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.5)
+    osc.onended = () => ctx.close()
+  } catch (e) {
+    // 浏览器限制自动播放时忽略
+  }
+}
+
+function toggleSound() {
+  soundEnabled.value = !soundEnabled.value
+  saveAlertPrefs()
+  if (soundEnabled.value) playBeep()
+}
+
+async function toggleDesktop() {
+  if (desktopEnabled.value) {
+    desktopEnabled.value = false
+    saveAlertPrefs()
+    return
+  }
+  if (!('Notification' in window)) {
+    error.value = '当前浏览器不支持桌面通知'
+    return
+  }
+  const permission = Notification.permission === 'granted'
+    ? 'granted'
+    : await Notification.requestPermission()
+  if (permission !== 'granted') {
+    error.value = '桌面通知权限未开启，请在浏览器地址栏允许通知'
+    return
+  }
+  desktopEnabled.value = true
+  saveAlertPrefs()
+}
+
+function notifyNewOrders(fresh) {
+  if (soundEnabled.value) playBeep()
+  if (desktopEnabled.value && 'Notification' in window && Notification.permission === 'granted') {
+    const first = fresh[0]
+    new Notification('收到新订单', {
+      body: `桌号 ${first.tableNo} · ¥ ${first.amount}`,
+      tag: `order-${first.id}`
+    })
+  }
+}
+
 async function openReceipt(orderId) {
   receiptOpen.value = true
   receiptLoading.value = true
@@ -885,7 +1339,18 @@ function onUnauthorized() {
 let orderRefreshTimer = null
 const stopOrderWatch = watch(
   () => store.adminOrders,
-  () => {
+  (list) => {
+    const fresh = []
+    for (const order of list || []) {
+      if (!knownOrderIds.has(order.id)) {
+        knownOrderIds.add(order.id)
+        // 只对刚到店的新订单提醒，状态变更不重复提醒
+        if (alertsInitialized && (order.status === 'WAIT_PAY' || order.status === 'PENDING')) {
+          fresh.push(order)
+        }
+      }
+    }
+    if (fresh.length) notifyNewOrders(fresh)
     if (orderRefreshTimer) clearTimeout(orderRefreshTimer)
     orderRefreshTimer = setTimeout(() => {
       fetchOrders()
@@ -900,8 +1365,10 @@ onMounted(() => {
     return
   }
   window.addEventListener('haomei:unauthorized', onUnauthorized)
+  loadAlertPrefs()
   store.connectRealtime('admin')
   initFromQuery()
+  fetchStoreSettings()
   fetchOrders()
 })
 
@@ -1303,6 +1770,130 @@ tbody tr:hover {
 .danger-btn {
   border-color: #fca5a5;
   color: #b91c1c;
+}
+
+.small-btn.alert-on {
+  border-color: #86efac;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.refund-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #b91c1c;
+}
+
+.archived-tag {
+  margin-left: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #6b7280;
+  font-size: 11px;
+}
+
+.receipt-store-meta {
+  justify-content: center;
+}
+
+.receipt-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #d1d5db;
+  text-align: center;
+  font-size: 12px;
+  color: #4b5563;
+}
+
+.refund-total {
+  color: #b91c1c;
+}
+
+.refund-card {
+  max-width: 460px;
+}
+
+.refund-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f9fafb;
+  font-size: 12px;
+  color: #374151;
+}
+
+.refund-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.refund-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #4b5563;
+}
+
+.refund-field .filter-input {
+  width: 100%;
+  cursor: text;
+}
+
+.refund-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.refund-history-title {
+  margin: 8px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.refund-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.refund-row {
+  display: grid;
+  grid-template-columns: 1.4fr 0.8fr 0.8fr 1.4fr;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 12px;
+  color: #374151;
+}
+
+.refund-amount {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #374151;
 }
 
 .pay-meta {
