@@ -1,5 +1,6 @@
 package com.haomei.haomei.controller.admin;
 
+import com.haomei.haomei.dto.DishAvailabilityRequest;
 import com.haomei.haomei.dto.DishCreateRequest;
 import com.haomei.haomei.dto.DishResponse;
 import com.haomei.haomei.dto.DishUpdateRequest;
@@ -32,6 +33,14 @@ public class AdminDishController {
     @PutMapping("/{id}")
     public DishResponse update(@PathVariable Long id, @Valid @RequestBody DishUpdateRequest req) {
         return dishService.update(id, req);
+    }
+
+    @PatchMapping("/{id}/availability")
+    public DishResponse updateAvailability(
+            @PathVariable Long id,
+            @Valid @RequestBody DishAvailabilityRequest req
+    ) {
+        return dishService.updateAvailability(id, req.available());
     }
 
     @DeleteMapping("/{id}")

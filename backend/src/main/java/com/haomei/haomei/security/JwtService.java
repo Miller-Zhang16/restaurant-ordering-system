@@ -28,14 +28,21 @@ public class JwtService {
     }
 
     public String createToken(String username) {
+        return createToken(username, "ADMIN", null);
+    }
+
+    public String createToken(String username, String role, String displayName) {
         Date now = new Date();
         Date exp = new Date(now.getTime() + ttlMs);
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .setSubject(username)
+                .claim("role", role)
                 .setIssuedAt(now)
-                .setExpiration(exp)
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
+                .setExpiration(exp);
+        if (displayName != null && !displayName.isBlank()) {
+            builder.claim("name", displayName);
+        }
+        return builder.signWith(key, SignatureAlgorithm.HS256).compact();
     }
 
     public boolean validateToken(String token) {

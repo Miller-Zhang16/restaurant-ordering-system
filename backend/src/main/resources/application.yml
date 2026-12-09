@@ -10,6 +10,9 @@ spring:
   datasource:
     url: jdbc:sqlite:./data/haomei.db
     driver-class-name: org.sqlite.JDBC
+    hikari:
+      # WAL 提升读写并发：读不阻塞写，写不阻塞读
+      connection-init-sql: PRAGMA journal_mode=WAL
   flyway:
     # 由 Flyway 管理 schema；已有数据库会自动 baseline 后执行增量迁移
     enabled: true
@@ -45,6 +48,15 @@ jwt:
   # 必须通过环境变量 JWT_SECRET 或 application-local.yml 配置（至少 32 字节）
   secret: ${JWT_SECRET:}
   ttlMs: ${JWT_TTL_MS:86400000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
 
 logging:
   level:

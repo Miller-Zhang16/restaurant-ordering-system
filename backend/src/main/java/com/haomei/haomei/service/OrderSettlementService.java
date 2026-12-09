@@ -14,9 +14,11 @@ import java.time.Instant;
 public class OrderSettlementService {
 
     private final OrderRepository orderRepository;
+    private final CustomerService customerService;
 
-    public OrderSettlementService(OrderRepository orderRepository) {
+    public OrderSettlementService(OrderRepository orderRepository, CustomerService customerService) {
         this.orderRepository = orderRepository;
+        this.customerService = customerService;
     }
 
     /**
@@ -50,6 +52,9 @@ public class OrderSettlementService {
         order.setPaymentAttemptId(null);
         order.setPaymentStartedAt(null);
         Order saved = orderRepository.save(order);
+        if (success) {
+            customerService.accumulateOnPaid(saved);
+        }
         // 事务提交后实体会变为游离态，先初始化明细，供外层组装响应使用
         saved.getItems().size();
         return saved;

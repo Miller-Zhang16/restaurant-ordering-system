@@ -18,6 +18,7 @@ import com.haomei.haomei.dto.OrderTagsUpdateRequest;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.dto.TableBillPayFailure;
 import com.haomei.haomei.dto.TableBillPayResult;
+import com.haomei.haomei.dto.TableTransferRequest;
 import com.haomei.haomei.repository.DishRepository;
 import com.haomei.haomei.repository.OrderAuditLogRepository;
 import com.haomei.haomei.repository.OrderRefundRepository;
@@ -93,6 +94,7 @@ public class OrderService {
     private final TableSessionRepository tableSessionRepository;
     private final RealtimeNotificationService realtimeNotificationService;
     private final OrderSettlementService orderSettlementService;
+    private final CustomerService customerService;
     private final EntityManager entityManager;
 
     public OrderService(
@@ -103,6 +105,7 @@ public class OrderService {
             TableSessionRepository tableSessionRepository,
             RealtimeNotificationService realtimeNotificationService,
             OrderSettlementService orderSettlementService,
+            CustomerService customerService,
             EntityManager entityManager
     ) {
         this.orderRepository = orderRepository;
@@ -112,6 +115,7 @@ public class OrderService {
         this.tableSessionRepository = tableSessionRepository;
         this.realtimeNotificationService = realtimeNotificationService;
         this.orderSettlementService = orderSettlementService;
+        this.customerService = customerService;
         this.entityManager = entityManager;
     }
 
@@ -155,6 +159,7 @@ public class OrderService {
         order.setTableNo(tableNo);
         order.setDiners(req.diners());
         order.setCustomerName(req.customerName());
+        order.setCustomerPhone(req.customerPhone());
         order.setRemark(req.remark());
         order.setStatus(OrderStatus.WAIT_PAY);
         order.setCreatedAt(Instant.now());
@@ -269,6 +274,7 @@ public class OrderService {
         order.setPaidAt(Instant.now());
         order.setStatus(OrderStatus.PENDING);
         Order saved = orderRepository.save(order);
+        customerService.accumulateOnPaid(saved);
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
         return resp;
@@ -1091,6 +1097,93 @@ public class OrderService {
     }
 
     /**
+     * 后厨看板：待制作与制作中的订单，加急优先、下单时间升序。
+     */
+    @Transactional(readOnly = true)
+    public List<OrderResponse> listKdsOrders() {
+        Specification<Order> spec = (root, query, cb) -> cb.and(
+                cb.equal(root.get("archived"), false),
+                root.get("status").in(OrderStatus.PENDING, OrderStatus.COOKING));
+        Sort sort = Sort.by(Sort.Direction.DESC, "urgent").and(Sort.by(Sort.Direction.ASC, "createdAt"));
+        return orderRepository.findAll(spec, sort).stream().map(this::toResponse).toList();
+    }
+
+    /**
+     * 转台：把源桌台的进行中订单迁移到目标桌台。
+     */
+    @Transactional
+    public int transferTable(TableTransferRequest req) {
+        if (req.fromTableNo() == null || req.toTableNo() == null) {
+            throw new IllegalArgumentException("请选择源桌台与目标桌台");
+        }
+        if (req.fromTableNo().equals(req.toTableNo())) {
+            throw new IllegalArgumentException("目标桌台不能与源桌台相同");
+        }
+        tableSessionRepository.findByTableNo(req.toTableNo())
+                .orElseThrow(() -> new IllegalArgumentException("目标桌台不存在: " + req.toTableNo()));
+        Specification<Order> spec = (root, query, cb) -> cb.and(
+                cb.equal(root.get("tableNo"), req.fromTableNo()),
+                cb.equal(root.get("archived"), false),
+                root.get("status").in(OrderStatus.WAIT_PAY, OrderStatus.PENDING, OrderStatus.COOKING));
+        List<Order> orders = orderRepository.findAll(spec);
+        if (orders.isEmpty()) {
+            return 0;
+        }
+        for (Order order : orders) {
+            order.setTableNo(req.toTableNo());
+        }
+        orderRepository.saveAll(orders);
+        for (Order order : orders) {
+            OrderResponse resp = toResponse(order);
+            realtimeNotificationService.broadcastOrderUpdate(toWs(order, resp));
+        }
+        return orders.size();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<OrderAuditLogResponse> pageAuditLogs(Long orderId, String action, int page, int size) {
+        Specification<OrderAuditLog> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (orderId != null) {
+                predicates.add(cb.equal(root.get("orderId"), orderId));
+            }
+            if (action != null && !action.isBlank()) {
+                predicates.add(cb.equal(root.get("action"), action.trim().toUpperCase(Locale.ROOT)));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        Pageable pageable = PageRequest.of(
+                Math.max(page, 0),
+                Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
+                Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.DESC, "id")));
+        Page<OrderAuditLog> result = orderAuditLogRepository.findAll(spec, pageable);
+        var items = result.getContent().stream()
+                .map(log -> new OrderAuditLogResponse(
+                        log.getId(),
+                        log.getOrderId(),
+                        log.getAction(),
+                        auditActionLabel(log.getAction()),
+                        log.getDetail(),
+                        log.getOperator(),
+                        log.getCreatedAt()))
+                .toList();
+        return new PageResponse<>(items, result.getNumber(), result.getSize(),
+                result.getTotalElements(), result.getTotalPages());
+    }
+
+    /**
+     * 清理指定日期之前的审计日志。
+     */
+    @Transactional
+    public int cleanupAuditLogs(LocalDate before) {
+        if (before == null) {
+            throw new IllegalArgumentException("请选择清理截止日期");
+        }
+        Instant cutoff = before.atStartOfDay(ZoneId.systemDefault()).toInstant();
+        return (int) orderAuditLogRepository.deleteByCreatedAtBefore(cutoff);
+    }
+
+    /**
      * 顾客消费档案：按顾客姓名统计订单数、消费金额与常点菜品。
      */
     @Transactional(readOnly = true)
@@ -1303,6 +1396,7 @@ public class OrderService {
                 order.getTableNo(),
                 order.getDiners(),
                 order.getCustomerName(),
+                order.getCustomerPhone(),
                 order.getRemark(),
                 order.getStatus().name(),
                 order.getCreatedAt(),

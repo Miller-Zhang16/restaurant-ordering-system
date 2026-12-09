@@ -64,14 +64,18 @@ class CriticalFlowIntegrationTest {
     private com.haomei.haomei.repository.OrderAuditLogRepository orderAuditLogRepository;
 
     @Autowired
+    private com.haomei.haomei.repository.CustomerRepository customerRepository;
+
+    @Autowired
     private PaymentExpiryJob paymentExpiryJob;
 
     @BeforeEach
     void cleanOrders() {
         // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
-        // 先清退款与审计记录：SQLite 删除订单后可能复用主键，残留记录会串到新订单上
+        // 先清退款、审计与会员记录：SQLite 删除订单后可能复用主键，残留记录会串到新订单上
         orderAuditLogRepository.deleteAll();
         orderRefundRepository.deleteAll();
+        customerRepository.deleteAll();
         orderRepository.deleteAll();
     }
 
@@ -1084,6 +1088,113 @@ class CriticalFlowIntegrationTest {
         String[] lines = csv.split("\n");
         assertEquals("\uFEFF订单号,桌号", lines[0]);
         assertTrue(lines[1].startsWith(orderId + ","));
+    }
+
+    @Test
+    @DisplayName("账号角色：后厨不能管理账号，但可访问后厨看板")
+    void adminRolePermissions() throws Exception {
+        String token = adminToken();
+        mvc.perform(post("/api/admin/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"kitchen1\",\"password\":\"kitchen123\","
+                                + "\"displayName\":\"后厨小王\",\"role\":\"KITCHEN\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String kitchenToken = loginToken("kitchen1", "kitchen123");
+        mvc.perform(get("/api/admin/users").header("Authorization", "Bearer " + kitchenToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/orders/kds").header("Authorization", "Bearer " + kitchenToken))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("后厨看板展示进行中订单并支持转台")
+    void adminKdsAndTableTransfer() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(1);
+        long orderId = createOrder(tableToken, "it-kds-order");
+        JsonNode started = startPay(orderId, tableToken);
+        confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+
+        String kdsBody = mvc.perform(get("/api/admin/orders/kds")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        boolean found = false;
+        for (JsonNode node : objectMapper.readTree(kdsBody)) {
+            if (node.get("id").asLong() == orderId) {
+                found = true;
+            }
+        }
+        assertTrue(found);
+
+        mvc.perform(post("/api/admin/orders/table-transfer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fromTableNo\":1,\"toTableNo\":2}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String tableBody = mvc.perform(get("/api/admin/orders/table/2?activeOnly=true")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(containsOrder(objectMapper.readTree(tableBody), orderId));
+    }
+
+    @Test
+    @DisplayName("支付成功后按手机号累计会员消费与积分")
+    void memberAccumulatesAfterPayment() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(3);
+        long orderId = createOrder(tableToken, "it-member-order");
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        order.setCustomerName("会员甲");
+        order.setCustomerPhone("13800000000");
+        orderRepository.save(order);
+
+        JsonNode started = startPay(orderId, tableToken);
+        JsonNode paid = confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+        BigDecimal amount = new BigDecimal(paid.get("amount").asText());
+
+        String body = mvc.perform(get("/api/admin/customers")
+                        .param("keyword", "13800000000")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode page = objectMapper.readTree(body);
+        assertEquals(1, page.get("total").asLong());
+        JsonNode member = page.get("items").get(0);
+        assertEquals("13800000000", member.get("phone").asText());
+        assertEquals(1, member.get("orderCount").asInt());
+        assertEquals(0, new BigDecimal(member.get("totalSpent").asText()).compareTo(amount));
+        assertEquals(amount.setScale(0, RoundingMode.DOWN).intValue(), member.get("points").asInt());
+    }
+
+    @Test
+    @DisplayName("健康检查与数据库备份接口可用")
+    void systemHealthAndBackup() throws Exception {
+        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+        mvc.perform(get("/api/admin/system/backup")
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isOk());
+    }
+
+    private String loginToken(String username, String password) throws Exception {
+        String body = mvc.perform(post("/api/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body).get("token").asText();
     }
 
     private JsonNode adminReceipt(String token, long orderId) throws Exception {

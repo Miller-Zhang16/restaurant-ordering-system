@@ -1,16 +1,22 @@
 package com.haomei.haomei.config;
 
+import com.haomei.haomei.entity.AdminRole;
+import com.haomei.haomei.entity.AdminUser;
 import com.haomei.haomei.entity.Dish;
 import com.haomei.haomei.entity.DishCategory;
 import com.haomei.haomei.entity.DishPortionOption;
 import com.haomei.haomei.entity.TableSession;
+import com.haomei.haomei.repository.AdminUserRepository;
 import com.haomei.haomei.repository.DishRepository;
 import com.haomei.haomei.repository.TableSessionRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -19,21 +25,59 @@ public class DataSeeder implements CommandLineRunner {
 
     private final DishRepository dishRepository;
     private final TableSessionRepository tableSessionRepository;
+    private final AdminUserRepository adminUserRepository;
+    private final PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
+    private final String adminUsername;
+    private final String adminPasswordEncoded;
 
-    public DataSeeder(DishRepository dishRepository, TableSessionRepository tableSessionRepository, JdbcTemplate jdbcTemplate) {
+    public DataSeeder(
+            DishRepository dishRepository,
+            TableSessionRepository tableSessionRepository,
+            AdminUserRepository adminUserRepository,
+            PasswordEncoder passwordEncoder,
+            JdbcTemplate jdbcTemplate,
+            @Value("${app.admin.username}") String adminUsername,
+            @Value("${app.admin.password}") String adminPasswordEncoded
+    ) {
         this.dishRepository = dishRepository;
         this.tableSessionRepository = tableSessionRepository;
+        this.adminUserRepository = adminUserRepository;
+        this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
+        this.adminUsername = adminUsername;
+        this.adminPasswordEncoded = adminPasswordEncoded;
     }
 
     @Override
     public void run(String... args) {
+        seedAdminIfNeeded();
         seedTablesIfNeeded();
         seedDishesIfNeeded();
         backfillLargePrices();
         backfillOrderVersion();
         ensureIdempotencyIndex();
+    }
+
+    /** 首次启动时用配置中的管理员账号初始化店长账号 */
+    private void seedAdminIfNeeded() {
+        if (adminUserRepository.count() > 0) {
+            return;
+        }
+        if (adminPasswordEncoded == null || adminPasswordEncoded.isBlank()) {
+            return;
+        }
+        AdminUser user = new AdminUser();
+        user.setUsername(adminUsername == null || adminUsername.isBlank() ? "admin" : adminUsername.trim());
+        // 配置值可能已是 {noop}/{bcrypt} 格式，保持原样；否则按默认编码器加密
+        user.setPassword(adminPasswordEncoded.startsWith("{")
+                ? adminPasswordEncoded
+                : passwordEncoder.encode(adminPasswordEncoded));
+        user.setDisplayName("店长");
+        user.setRole(AdminRole.ADMIN);
+        user.setEnabled(true);
+        user.setCreatedAt(Instant.now());
+        adminUserRepository.save(user);
     }
 
     /** 新增 @Version 列后，历史订单需要初始化为 0，否则更新时会被判定为版本冲突 */

@@ -95,6 +95,20 @@ public class DishService {
         return resp;
     }
 
+    public DishResponse updateAvailability(Long id, Boolean available) {
+        if (available == null) {
+            throw new IllegalArgumentException("请提供可用状态");
+        }
+        Dish dish = dishRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Dish not found: " + id));
+        dish.setAvailable(available);
+        Dish saved = dishRepository.save(dish);
+        DishResponse resp = toResponse(saved);
+        realtimeNotificationService.broadcastMenuUpdate(
+                new MenuUpdateMessage("UPDATED", saved.getId(), saved.getName(), resp.imageUrl()));
+        return resp;
+    }
+
     public void delete(Long id) {
         Dish dish = dishRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Dish not found: " + id));
         dishRepository.delete(dish);

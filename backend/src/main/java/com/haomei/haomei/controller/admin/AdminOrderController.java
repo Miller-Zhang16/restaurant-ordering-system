@@ -2,6 +2,7 @@ package com.haomei.haomei.controller.admin;
 
 import com.haomei.haomei.dto.AdminOrderFilters;
 import com.haomei.haomei.dto.OrderArchiveRequest;
+import com.haomei.haomei.dto.OrderAuditLogResponse;
 import com.haomei.haomei.dto.OrderReconciliationResponse;
 import com.haomei.haomei.dto.OrderRefundCreateRequest;
 import com.haomei.haomei.dto.OrderRefundResponse;
@@ -12,6 +13,7 @@ import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.OrderTagsBatchRequest;
 import com.haomei.haomei.dto.OrderTagsUpdateRequest;
 import com.haomei.haomei.dto.PageResponse;
+import com.haomei.haomei.dto.TableTransferRequest;
 import com.haomei.haomei.service.OrderService;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -59,6 +61,33 @@ public class AdminOrderController {
                 filters(status, paymentStatus, keyword, from, to, archived,
                         paymentMethod, minAmount, maxAmount, minDiners, maxDiners, tag, urgent),
                 sort, page, size);
+    }
+
+    @GetMapping("/kds")
+    public List<OrderResponse> kds() {
+        return orderService.listKdsOrders();
+    }
+
+    @PostMapping("/table-transfer")
+    public Map<String, Integer> transferTable(@Valid @RequestBody TableTransferRequest req) {
+        return Map.of("updated", orderService.transferTable(req));
+    }
+
+    @GetMapping("/audit-logs")
+    public PageResponse<OrderAuditLogResponse> auditLogs(
+            @RequestParam(required = false) Long orderId,
+            @RequestParam(required = false) String action,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return orderService.pageAuditLogs(orderId, action, page, size);
+    }
+
+    @DeleteMapping("/audit-logs")
+    public Map<String, Integer> cleanupAuditLogs(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate before
+    ) {
+        return Map.of("deleted", orderService.cleanupAuditLogs(before));
     }
 
     @GetMapping("/actionable-ids")

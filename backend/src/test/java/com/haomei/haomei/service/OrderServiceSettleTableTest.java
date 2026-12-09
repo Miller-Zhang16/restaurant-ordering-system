@@ -38,6 +38,7 @@ class OrderServiceSettleTableTest {
                 mock(TableSessionRepository.class),
                 realtime,
                 settlementService,
+                mock(CustomerService.class),
                 mock(jakarta.persistence.EntityManager.class)
         );
 

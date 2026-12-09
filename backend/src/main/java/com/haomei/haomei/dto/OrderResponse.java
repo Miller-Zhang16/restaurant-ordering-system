@@ -9,6 +9,7 @@ public record OrderResponse(
         Integer tableNo,
         Integer diners,
         String customerName,
+        String customerPhone,
         String remark,
         String status,
         Instant createdAt,

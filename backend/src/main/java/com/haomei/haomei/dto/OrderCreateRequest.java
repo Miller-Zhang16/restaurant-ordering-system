@@ -10,6 +10,7 @@ public record OrderCreateRequest(
         @NotBlank String tableToken,
         @NotNull Integer diners,
         String customerName,
+        String customerPhone,
         String remark,
         @NotEmpty List<OrderItemCreateRequest> items
 ) {
