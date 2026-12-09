@@ -31,8 +31,11 @@
             <td class="mono">{{ b.name }}</td>
             <td>{{ formatSize(b.size) }}</td>
             <td>{{ formatTime(b.createdAt) }}</td>
-            <td>
+            <td class="actions-cell">
               <button class="small-btn" @click="download(b.name)">下载</button>
+              <button class="small-btn" :disabled="verifying === b.name" @click="verify(b.name)">
+                {{ verifying === b.name ? '校验中...' : '校验' }}
+              </button>
             </td>
           </tr>
         </tbody>
@@ -60,6 +63,7 @@ const router = useRouter()
 const items = ref([])
 const loading = ref(false)
 const creating = ref(false)
+const verifying = ref('')
 const error = ref('')
 const notice = ref('')
 
@@ -103,6 +107,24 @@ async function createBackup() {
     error.value = e?.response?.data?.message || '备份失败'
   } finally {
     creating.value = false
+  }
+}
+
+async function verify(name) {
+  verifying.value = name
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.get(`/api/admin/system/backups/${encodeURIComponent(name)}/verify`)
+    if (data?.ok) {
+      notice.value = `备份校验通过：${name}`
+    } else {
+      error.value = `备份校验异常：${data?.result || 'unknown'}`
+    }
+  } catch (e) {
+    error.value = e?.response?.data?.message || '校验失败'
+  } finally {
+    verifying.value = ''
   }
 }
 
@@ -160,6 +182,7 @@ table { width: 100%; border-collapse: collapse; }
 th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid #eef2f7; font-size: 13px; }
 th { color: #64748b; font-weight: 600; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.actions-cell { display: flex; gap: 6px; }
 button {
   cursor: pointer;
   border: 1px solid #cbd5e1;

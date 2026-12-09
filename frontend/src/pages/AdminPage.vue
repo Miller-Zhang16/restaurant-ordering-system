@@ -24,6 +24,10 @@
 
     <!-- 已登录 -->
     <div v-else>
+      <div v-if="lowStock.length" class="stock-warning">
+        <b>库存预警</b>
+        <span v-for="d in lowStock" :key="d.id" class="stock-warning-item">{{ d.name }}（剩 {{ d.stock }}）</span>
+      </div>
       <div class="admin-head">
         <button class="theme-toggle" @click="toggleTheme">{{ themeButtonText }}</button>
         <RouterLink to="/admin/orders" class="switch-link">订单历史</RouterLink>
@@ -341,6 +345,7 @@ const canManageUsers = computed(() => adminRole.value === 'ADMIN')
 const isAuthed = computed(() => !!adminToken.value)
 
 const tables = ref([])
+const lowStock = ref([])
 const focusTable = ref(null)
 const tableOrders = ref([])
 
@@ -774,6 +779,7 @@ onMounted(async () => {
       await fetchTables()
       await fetchTodayStats()
     await fetchRangeStats()
+    await fetchLowStock()
     }
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '加载失败'
@@ -781,6 +787,16 @@ onMounted(async () => {
 })
 
 watch(() => store.adminDishes, () => syncEditCache(), { deep: true, immediate: true })
+watch(() => store.adminDishes, () => { if (isAuthed.value) fetchLowStock() }, { deep: true })
+
+async function fetchLowStock() {
+  try {
+    const { data } = await api.get('/api/admin/dishes/low-stock', { params: { threshold: 5 } })
+    lowStock.value = data || []
+  } catch (e) {
+    lowStock.value = []
+  }
+}
 
 let orderRefreshDebounce = null
 watch(
@@ -998,6 +1014,21 @@ button.danger { border-color: #ef4444; color: #ef4444; }
 .error { margin-top: 10px; color: #dc2626; font-weight: 700; }
 .success { margin-top: 10px; color: #059669; font-weight: 700; }
 .hint { margin-top: 10px; color: #6b7280; font-size: 12px; }
+
+.stock-warning {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.stock-warning-item { color: #b45309; }
 .muted { color: #6b7280; }
 .right { color: #6b7280; font-size: 12px; }
 .placeholder { font-size: 12px; color: #6b7280; }
