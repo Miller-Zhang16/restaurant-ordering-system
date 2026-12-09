@@ -200,6 +200,7 @@
                   <span v-if="d.portionOption === 'SMALL_ONLY'">小份 ¥{{ d.price }}</span>
                   <span v-else-if="d.portionOption === 'LARGE_ONLY'">大份 ¥{{ d.largePrice ?? '--' }}</span>
                   <span v-else>小份 ¥{{ d.price }} / 大份 ¥{{ d.largePrice ?? '--' }}</span>
+                  <span v-if="d.stock !== null && d.stock !== undefined">　库存 {{ d.stock }}</span>
                   　{{ categoryLabel(d.category) }}　{{ d.available ? '可用' : '停用' }}
                 </div>
               </div>
@@ -240,6 +241,10 @@
                 <input v-model.number="getEdit(d).costPrice" type="number" step="0.01" placeholder="用于经营报表毛利" />
               </div>
               <div class="row">
+                <label>库存</label>
+                <input v-model.number="getEdit(d).stock" type="number" min="0" step="1" placeholder="留空表示不限量" />
+              </div>
+              <div class="row">
                 <label>上传图片</label>
                 <input type="file" accept="image/*" @change="onPickDishFile(d.id, $event)" />
               </div>
@@ -276,6 +281,10 @@
         <div class="row">
           <label>成本价</label>
           <input v-model.number="create.costPrice" type="number" step="0.01" placeholder="用于经营报表毛利" />
+        </div>
+        <div class="row">
+          <label>库存</label>
+          <input v-model.number="create.stock" type="number" min="0" step="1" placeholder="留空表示不限量" />
         </div>
         <div class="row">
           <label>可用</label>
@@ -346,6 +355,7 @@ const create = reactive({
   price: 10.00,
   largePrice: 15.00,
   costPrice: null,
+  stock: null,
   portionOption: 'BOTH',
   available: true,
   category: 'RECOMMEND'
@@ -393,6 +403,7 @@ function ensureEdit(d) {
       price: d.price ?? 0,
       largePrice: d.largePrice ?? null,
       costPrice: d.costPrice ?? null,
+      stock: d.stock ?? null,
       available: d.available ?? true,
       category: d.category || 'RECOMMEND',
       portionOption: d.portionOption || 'BOTH'
@@ -591,11 +602,12 @@ async function createDish() {
       price: Number(create.price),
       largePrice: create.portionOption === 'SMALL_ONLY' ? null : Number(create.largePrice),
       available: !!create.available, category: create.category, portionOption: create.portionOption,
-      costPrice: Number.isFinite(create.costPrice) && create.costPrice >= 0 ? Number(create.costPrice) : null
+      costPrice: Number.isFinite(create.costPrice) && create.costPrice >= 0 ? Number(create.costPrice) : null,
+      stock: Number.isFinite(create.stock) && create.stock >= 0 ? Number(create.stock) : null
     })
     await store.fetchAdminDishes()
     createMsg.value = `「${create.name.trim()}」创建成功`
-    create.name = ''; create.description = ''; create.price = 10; create.largePrice = 15; create.costPrice = null; create.portionOption = 'BOTH'; create.available = true; create.category = 'RECOMMEND'
+    create.name = ''; create.description = ''; create.price = 10; create.largePrice = 15; create.costPrice = null; create.stock = null; create.portionOption = 'BOTH'; create.available = true; create.category = 'RECOMMEND'
     setTimeout(() => { showCreateModal.value = false; createMsg.value = '' }, 1200)
   } catch (e) {
     createError.value = e?.response?.data?.message || e?.message || '创建失败'
@@ -617,7 +629,8 @@ async function saveDish(dishId) {
       available: !!edit[dishId].available,
       category: edit[dishId].category,
       portionOption: edit[dishId].portionOption || 'BOTH',
-      costPrice: Number.isFinite(edit[dishId].costPrice) && edit[dishId].costPrice >= 0 ? Number(edit[dishId].costPrice) : null
+      costPrice: Number.isFinite(edit[dishId].costPrice) && edit[dishId].costPrice >= 0 ? Number(edit[dishId].costPrice) : null,
+      stock: Number.isFinite(edit[dishId].stock) && edit[dishId].stock >= 0 ? Number(edit[dishId].stock) : null
     })
     await store.fetchAdminDishes()
     editingDishId.value = null
