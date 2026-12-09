@@ -83,6 +83,17 @@
           <button @click="inc(k)">+</button>
         </div>
       </div>
+      <div class="checkout-extra">
+        <div class="row">
+          <label style="min-width:64px;">优惠券</label>
+          <input v-model.trim="couponCode" placeholder="输入券码（可选）" />
+        </div>
+        <label v-if="store.customerPhone" class="points-check">
+          <input v-model="usePoints" type="checkbox" />
+          使用积分抵扣（可用 {{ pointsBalance }} 分，最多抵扣订单金额的 50%）
+        </label>
+        <div v-else class="muted checkout-hint">填写手机号后可使用积分抵扣</div>
+      </div>
       <div class="actions">
         <button class="primary" @click="pay" :disabled="paying.show || submitting">
           {{ paying.show || submitting ? '支付处理中...' : '去付款' }}
@@ -103,6 +114,10 @@
         <div class="order-mid">
           <div>时间：{{ formatTime(o.createdAt) }}</div>
           <div>金额：¥ {{ o.amount ?? '--' }}</div>
+          <div v-if="Number(o.discountAmount) > 0">
+            优惠：¥ {{ o.discountAmount }}<span v-if="o.couponCode">（券 {{ o.couponCode }}）</span>
+            <span v-if="o.pointsUsed">（积分 {{ o.pointsUsed }}）</span>
+          </div>
           <div>
             付款：{{ payLabel(o.paymentMethod) }} / {{ payStatusLabel(o.paymentStatus) }}
             <span v-if="o.paymentExpiresAt && o.paymentStatus !== 'PAID' && o.paymentStatus !== 'EXPIRED'">
@@ -167,6 +182,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useHaomeiStore } from '../store/haomei.js'
+import { api } from '../services/api.js'
 import wechatPayQr from '../assets/wechat-pay.png'
 
 const store = useHaomeiStore()
@@ -179,6 +195,9 @@ const route = useRoute()
 const needDiners = computed(() => !store.diners)
 const paying = ref({ show: false, orderId: null, loading: false, error: '' })
 const submitting = ref(false)
+const couponCode = ref('')
+const usePoints = ref(false)
+const pointsBalance = ref(0)
 const payDone = ref({ show: false, orderId: null })
 const nowTick = ref(Date.now())
 const currentPayOrder = computed(() => store.myOrders.find(o => o.id === paying.value.orderId))
@@ -268,9 +287,24 @@ async function confirmDiners() {
   try {
     store.setDiners(dinersInput.value)
     store.setCustomerPhone(phoneInput.value)
-    await store.fetchMyOrders()
+    await Promise.all([store.fetchMyOrders(), loadPoints()])
   } catch (e) {
     error.value = e?.message || '设置失败'
+  }
+}
+
+async function loadPoints() {
+  const phone = (store.customerPhone || '').trim()
+  if (!phone) {
+    pointsBalance.value = 0
+    usePoints.value = false
+    return
+  }
+  try {
+    const { data } = await api.get('/api/members/points', { params: { phone } })
+    pointsBalance.value = data?.points || 0
+  } catch (e) {
+    pointsBalance.value = 0
   }
 }
 
@@ -291,7 +325,7 @@ onMounted(async () => {
   try {
     store.connectRealtime()
     await store.fetchDishes()
-    await store.fetchMyOrders()
+    await Promise.all([store.fetchMyOrders(), loadPoints()])
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '接口请求失败（请确认后端已启动）'
   }
@@ -317,7 +351,10 @@ async function pay() {
   error.value = ''
   submitting.value = true
   try {
-    const order = await store.createOrderFromCart()
+    const order = await store.createOrderFromCart({
+      couponCode: couponCode.value,
+      usePoints: usePoints.value && pointsBalance.value > 0
+    })
     paying.value = { show: true, orderId: order.id, loading: false, error: '' }
   } catch (e) {
     error.value = e?.response?.data?.message || e?.message || '付款失败'
@@ -678,6 +715,27 @@ button:active { transform: translateY(1px); }
   gap: 8px;
   margin-top: 10px;
   flex-wrap: wrap;
+}
+.checkout-extra {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.checkout-extra .row input {
+  flex: 1;
+}
+.points-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #475569;
+}
+.checkout-hint {
+  font-size: 12px;
 }
 .actions button.primary {
   flex: 1 1 100%;

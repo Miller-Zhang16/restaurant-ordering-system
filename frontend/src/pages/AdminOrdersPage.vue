@@ -73,6 +73,7 @@
         </button>
         <button class="small-btn" :class="{ 'alert-on': showAdvanced }" @click="showAdvanced = !showAdvanced">高级筛选</button>
         <button class="small-btn" @click="openReport">销售报表</button>
+        <button class="small-btn" @click="openBusinessReport">经营报表</button>
         <button class="small-btn" @click="openReconciliation">支付对账</button>
         <button class="small-btn" @click="openStoreSettings">小票设置</button>
         <button
@@ -253,6 +254,11 @@
                     <span class="item-calc">{{ item.quantity }} × ¥ {{ item.unitPrice }} = ¥ {{ item.totalPrice }}</span>
                   </div>
                   <div class="detail-total">合计：¥ {{ o.amount }}，共 {{ itemCount(o) }} 件</div>
+                  <div v-if="Number(o.discountAmount) > 0" class="muted">
+                    原价 ¥ {{ o.originalAmount }}，优惠 ¥ {{ o.discountAmount }}
+                    <span v-if="o.couponCode">（券 {{ o.couponCode }}）</span>
+                    <span v-if="o.pointsUsed">（积分 {{ o.pointsUsed }}）</span>
+                  </div>
                   <div v-if="o.customerName" class="muted">
                     顾客：{{ o.customerName }}
                     <button class="small-btn inline-btn" @click="openProfile(o.customerName)">消费档案</button>
@@ -270,6 +276,12 @@
                   </div>
                   <div class="detail-actions">
                     <button class="small-btn primary-btn" @click="openReceipt(o.id)">查看小票</button>
+                    <button class="small-btn" @click="openReceipt(o.id, true)">预结单</button>
+                    <button
+                      v-if="o.status === 'PENDING' || o.status === 'COOKING'"
+                      class="small-btn"
+                      @click="openSplit(o)"
+                    >拆单</button>
                     <button v-if="canRefund(o)" class="small-btn danger-btn" @click="openRefund(o)">退款</button>
                     <button class="small-btn" @click="editTags(o)">编辑标签</button>
                     <button class="small-btn" :class="{ 'alert-on': o.urgent }" @click="toggleUrgent(o)">
@@ -326,7 +338,7 @@
     <div v-if="receiptOpen" class="receipt-overlay" @click.self="closeReceipt">
       <div class="receipt-card">
         <div class="receipt-head">
-          <h2>订单小票</h2>
+          <h2>{{ receiptTitle }}</h2>
           <button class="close-btn" @click="closeReceipt">×</button>
         </div>
         <div v-if="receiptLoading" class="empty">加载中...</div>
@@ -351,6 +363,12 @@
             </div>
           </div>
           <div class="receipt-total">合计：¥ {{ receipt.amount }}</div>
+          <div v-if="Number(receipt.discountAmount) > 0" class="receipt-meta">
+            <span>原价：¥ {{ receipt.originalAmount }}</span>
+            <span>优惠：¥ {{ receipt.discountAmount }}</span>
+            <span v-if="receipt.couponCode">券码：{{ receipt.couponCode }}</span>
+            <span v-if="receipt.pointsUsed">使用积分：{{ receipt.pointsUsed }}</span>
+          </div>
           <div v-if="refundedAmount(receipt) > 0" class="receipt-total refund-total">
             已退款：¥ {{ refundedAmount(receipt) }}
           </div>
@@ -493,6 +511,81 @@
         <div class="receipt-actions">
           <button class="small-btn" @click="reportOpen = false">关闭</button>
           <button class="small-btn primary-btn" :disabled="reportLoading || !report" @click="exportReport">导出报表 CSV</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="businessOpen" class="receipt-overlay" @click.self="businessOpen = false">
+      <div class="receipt-card report-card">
+        <div class="receipt-head">
+          <h2>经营报表（含成本毛利）</h2>
+          <button class="close-btn" @click="businessOpen = false">×</button>
+        </div>
+        <div class="audit-toolbar">
+          <select v-model="businessGranularity" class="sort-select" @change="fetchBusinessReport">
+            <option value="day">按日</option>
+            <option value="month">按月</option>
+          </select>
+          <span class="muted">日期范围沿用顶部筛选（{{ from || '最早' }} ~ {{ to || '今天' }}）</span>
+        </div>
+        <div v-if="businessLoading" class="empty">加载中...</div>
+        <template v-else-if="business">
+          <div class="report-summary">
+            <span>订单数：<b>{{ business.totalOrders }}</b></span>
+            <span>营业额：<b>¥ {{ business.totalRevenue }}</b></span>
+            <span>成本：<b>¥ {{ business.totalCost }}</b></span>
+            <span>毛利：<b>¥ {{ business.totalGrossProfit }}</b></span>
+          </div>
+          <div v-if="business.rows.length" class="report-list">
+            <div class="report-row report-row-7 report-head-row">
+              <span>期间</span><span>订单</span><span>已支付</span><span>营业额</span><span>退款</span><span>成本</span><span>毛利</span>
+            </div>
+            <div v-for="row in business.rows" :key="row.period" class="report-row report-row-7">
+              <span>{{ row.period }}</span>
+              <span>{{ row.orderCount }}</span>
+              <span>{{ row.paidOrders }}</span>
+              <span>¥ {{ row.revenue }}</span>
+              <span>¥ {{ row.refunded }}</span>
+              <span>¥ {{ row.cost }}</span>
+              <span>¥ {{ row.grossProfit }}</span>
+            </div>
+          </div>
+          <div v-else class="muted">当前范围暂无数据</div>
+        </template>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="businessOpen = false">关闭</button>
+          <button class="small-btn primary-btn" :disabled="businessLoading || !business" @click="exportBusinessReport">导出 Excel</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="splitOpen && splitOrder" class="receipt-overlay" @click.self="splitOpen = false">
+      <div class="receipt-card">
+        <div class="receipt-head">
+          <h2>拆单 #{{ splitOrder.id }}</h2>
+          <button class="close-btn" @click="splitOpen = false">×</button>
+        </div>
+        <div class="muted" style="margin:8px 0;">
+          填写要拆到新订单的数量（不超过剩余数量），优惠与积分会按金额比例分摊到两单。
+        </div>
+        <div class="split-list">
+          <div v-for="item in splitOrder.items" :key="item.id" class="split-row">
+            <span class="split-name">{{ item.dishName }}（{{ item.portion === 'LARGE' ? '大份' : '小份' }}）</span>
+            <span class="muted">剩余 {{ item.quantity }}</span>
+            <input
+              v-model.number="splitQty[item.id]"
+              class="filter-input split-input"
+              type="number"
+              min="0"
+              :max="item.quantity"
+            />
+          </div>
+        </div>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="splitOpen = false">取消</button>
+          <button class="small-btn primary-btn" :disabled="splitSaving" @click="submitSplit">
+            {{ splitSaving ? '拆单中...' : '确认拆单' }}
+          </button>
         </div>
       </div>
     </div>
@@ -699,6 +792,15 @@ const tagOptions = ref([])
 const reportOpen = ref(false)
 const reportLoading = ref(false)
 const report = ref(null)
+const businessOpen = ref(false)
+const businessLoading = ref(false)
+const business = ref(null)
+const businessGranularity = ref('day')
+const receiptTitle = ref('订单小票')
+const splitOpen = ref(false)
+const splitOrder = ref(null)
+const splitQty = ref({})
+const splitSaving = ref(false)
 const reconcileOpen = ref(false)
 const reconcileLoading = ref(false)
 const reconciliation = ref(null)
@@ -2017,13 +2119,94 @@ function exportReconciliation() {
   downloadCsv(`order-reconciliation-${todaySuffix()}.csv`, rows)
 }
 
-async function openReceipt(orderId) {
+async function openBusinessReport() {
+  businessOpen.value = true
+  await fetchBusinessReport()
+}
+
+async function fetchBusinessReport() {
+  businessLoading.value = true
+  business.value = null
+  error.value = ''
+  try {
+    const params = { granularity: businessGranularity.value }
+    if (from.value) params.from = from.value
+    if (to.value) params.to = to.value
+    const { data } = await api.get('/api/admin/reports/business', { params })
+    business.value = data
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载经营报表失败'
+    businessOpen.value = false
+  } finally {
+    businessLoading.value = false
+  }
+}
+
+async function exportBusinessReport() {
+  const params = { granularity: businessGranularity.value }
+  if (from.value) params.from = from.value
+  if (to.value) params.to = to.value
+  try {
+    const { data } = await api.get('/api/admin/reports/business/export', {
+      params,
+      responseType: 'blob'
+    })
+    const url = URL.createObjectURL(data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `business-report-${businessGranularity.value}-${todaySuffix()}.xlsx`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    error.value = e?.response?.data?.message || '导出经营报表失败'
+  }
+}
+
+function openSplit(o) {
+  splitOrder.value = o
+  const init = {}
+  for (const item of o.items || []) init[item.id] = 0
+  splitQty.value = init
+  splitOpen.value = true
+  error.value = ''
+}
+
+async function submitSplit() {
+  if (!splitOrder.value) return
+  const items = Object.entries(splitQty.value)
+    .map(([itemId, qty]) => ({ itemId: Number(itemId), quantity: Number(qty) || 0 }))
+    .filter((item) => item.quantity > 0)
+  if (!items.length) {
+    error.value = '请填写要拆出的菜品数量'
+    return
+  }
+  splitSaving.value = true
+  error.value = ''
+  try {
+    const { data } = await api.post(`/api/admin/orders/${splitOrder.value.id}/split`, { items })
+    notice.value = `已拆出新订单 #${data.id}（¥ ${data.amount}）`
+    splitOpen.value = false
+    await fetchOrders()
+  } catch (e) {
+    error.value = e?.response?.data?.message || '拆单失败'
+  } finally {
+    splitSaving.value = false
+  }
+}
+
+async function openReceipt(orderId, prebill = false) {
+  receiptTitle.value = prebill ? '预结单' : '订单小票'
   receiptOpen.value = true
   receiptLoading.value = true
   receipt.value = null
   error.value = ''
   try {
-    const { data } = await api.get(`/api/admin/orders/${orderId}/receipt`)
+    const suffix = prebill ? 'prebill' : 'receipt'
+    const { data } = await api.get(`/api/admin/orders/${orderId}/${suffix}`)
     receipt.value = data
   } catch (e) {
     if (e?.response?.status === 401) {
@@ -2601,6 +2784,33 @@ tbody tr:hover {
 
 .report-row-4 {
   grid-template-columns: 1.1fr 0.9fr 1fr 1.6fr;
+}
+
+.report-row-7 {
+  grid-template-columns: 1.1fr 0.6fr 0.7fr 0.9fr 0.9fr 0.9fr 0.9fr;
+}
+
+.split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.split-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.split-name {
+  flex: 1;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.split-input {
+  width: 84px;
 }
 
 .report-head-row {

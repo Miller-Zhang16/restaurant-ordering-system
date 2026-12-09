@@ -149,7 +149,7 @@ export const useHaomeiStore = defineStore('haomei', {
       this.adminOrders = data?.items || []
     },
 
-    async createOrderFromCart() {
+    async createOrderFromCart(options = {}) {
       if (!this.tableToken) throw new Error('缺少桌台二维码 token')
       if (!this.diners) throw new Error('请先填写用餐人数')
 
@@ -169,6 +169,8 @@ export const useHaomeiStore = defineStore('haomei', {
         customerName: this.customerName,
         customerPhone: this.customerPhone,
         remark: this.remark,
+        couponCode: options.couponCode || undefined,
+        usePoints: !!options.usePoints,
         items
       }
       const { data } = await api.post('/api/orders', payload, {

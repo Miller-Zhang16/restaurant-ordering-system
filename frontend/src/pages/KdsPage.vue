@@ -16,14 +16,14 @@
     <div v-if="notice" class="notice">{{ notice }}</div>
 
     <section class="transfer">
-      <span class="transfer-title">转台</span>
+      <span class="transfer-title">并桌 / 转台</span>
       <input v-model.number="transferFrom" type="number" min="1" placeholder="源桌号" />
       <span>→</span>
       <input v-model.number="transferTo" type="number" min="1" placeholder="目标桌号" />
       <button :disabled="transferring || !transferFrom || !transferTo" @click="doTransfer">
-        {{ transferring ? '处理中...' : '确认转台' }}
+        {{ transferring ? '处理中...' : '确认并桌' }}
       </button>
-      <span class="muted">把源桌台进行中的订单迁移到目标桌台</span>
+      <span class="muted">把源桌台进行中的订单并入目标桌台（转台）</span>
     </section>
 
     <div class="board">
@@ -235,13 +235,13 @@ async function doTransfer() {
       fromTableNo: transferFrom.value,
       toTableNo: transferTo.value
     })
-    notice.value = `已转台 ${data?.updated ?? 0} 笔订单`
+    notice.value = `已并桌 ${data?.updated ?? 0} 笔订单`
     transferFrom.value = null
     transferTo.value = null
     await fetchKds()
   } catch (e) {
     if (handleUnauthorized(e)) return
-    error.value = e?.response?.data?.message || '转台失败'
+    error.value = e?.response?.data?.message || '并桌失败'
   } finally {
     transferring.value = false
   }

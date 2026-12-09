@@ -40,6 +40,18 @@ const router = createRouter({
       meta: { title: '好美味 · 账号管理' }
     },
     {
+      path: '/admin/coupons',
+      name: 'admin-coupons',
+      component: () => import('../pages/AdminCouponsPage.vue'),
+      meta: { title: '好美味 · 优惠券管理' }
+    },
+    {
+      path: '/admin/system',
+      name: 'admin-system',
+      component: () => import('../pages/AdminSystemPage.vue'),
+      meta: { title: '好美味 · 系统维护' }
+    },
+    {
       path: '/receipt/:orderId',
       name: 'receipt',
       component: () => import('../pages/ReceiptPage.vue'),
