@@ -55,7 +55,7 @@
         <button @click="applyFilters" :disabled="loading">查询</button>
         <button @click="resetFilters" :disabled="loading">重置</button>
         <button @click="fetchOrders" :disabled="loading">刷新</button>
-        <button class="export-btn" @click="exportCsv" :disabled="exporting || loading">
+        <button class="export-btn" @click="exportCsv()" :disabled="exporting || loading">
           {{ exporting ? '导出中...' : '导出 CSV' }}
         </button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
@@ -72,6 +72,12 @@
         <button class="small-btn" :disabled="batchLoading" @click="batchUpdate('COOKING')">批量开始制作</button>
         <button class="small-btn primary-btn" :disabled="batchLoading" @click="batchUpdate('COMPLETED')">批量完成</button>
         <button class="small-btn danger-btn" :disabled="batchLoading" @click="batchUpdate('CANCELLED')">批量取消</button>
+        <button class="small-btn" :disabled="batchLoading || printLoading" @click="printSelectedReceipts">
+          {{ printLoading ? '生成中...' : '批量打印小票' }}
+        </button>
+        <button class="small-btn" :disabled="batchLoading || exporting" @click="exportCsv(selectedIds)">
+          {{ exporting ? '导出中...' : '导出选中' }}
+        </button>
         <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
       </template>
     </div>
@@ -146,7 +152,8 @@
                   <div class="detail-summary">
                     <span>下单：{{ formatTime(o.createdAt) }}</span>
                     <span v-if="o.paymentStartedAt">支付发起：{{ formatTime(o.paymentStartedAt) }}</span>
-                    <span v-if="o.paid">支付完成：{{ payMethodLabel(o.paymentMethod) }}</span>
+                    <span v-if="o.paidAt">支付完成：{{ formatTime(o.paidAt) }}（{{ payMethodLabel(o.paymentMethod) }}）</span>
+                    <span v-if="o.completedAt">完成时间：{{ formatTime(o.completedAt) }}</span>
                     <span>当前状态：{{ statusLabel(o.status) }}</span>
                   </div>
                   <div v-for="(item, idx) in o.items" :key="idx" class="item item-line">
@@ -269,9 +276,13 @@ const receiptOpen = ref(false)
 const receiptLoading = ref(false)
 const receipt = ref(null)
 const jumpPage = ref(null)
+const printLoading = ref(false)
 
 const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
 const allowedSizes = [10, 20, 50]
+const statusValues = ['WAIT_PAY', 'PENDING', 'COOKING', 'COMPLETED', 'CANCELLED']
+const paymentStatusValues = ['UNPAID', 'PAYING', 'PAID', 'FAILED', 'EXPIRED']
+const FILTER_STORAGE_KEY = 'haomei_admin_order_filters'
 
 const statusLabels = {
   WAIT_PAY: '待支付',
@@ -409,8 +420,50 @@ function syncQuery() {
   router.replace({ path: '/admin/orders', query }).catch(() => {})
 }
 
+const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+
+function restoreStoredFilters() {
+  try {
+    const raw = localStorage.getItem(FILTER_STORAGE_KEY)
+    if (!raw) return
+    const saved = JSON.parse(raw)
+    if (statusValues.includes(saved.status)) status.value = saved.status
+    if (paymentStatusValues.includes(saved.paymentStatus)) paymentStatus.value = saved.paymentStatus
+    if (typeof saved.keyword === 'string') keyword.value = saved.keyword
+    if (validDate(saved.from)) from.value = saved.from
+    if (validDate(saved.to)) to.value = saved.to
+    if (allowedSorts.includes(saved.sort)) sort.value = saved.sort
+    const savedSize = Number(saved.size)
+    if (allowedSizes.includes(savedSize)) size.value = savedSize
+  } catch (e) {
+    // 本地配置损坏时忽略
+  }
+}
+
+function saveStoredFilters() {
+  try {
+    localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({
+      status: status.value,
+      paymentStatus: paymentStatus.value,
+      keyword: keyword.value,
+      from: from.value,
+      to: to.value,
+      sort: sort.value,
+      size: size.value
+    }))
+  } catch (e) {
+    // 隐私模式等场景写入失败时忽略
+  }
+}
+
 function initFromQuery() {
   const q = route.query
+  const hasQuery = ['status', 'paymentStatus', 'keyword', 'from', 'to', 'sort', 'size', 'page']
+    .some((key) => typeof q[key] === 'string')
+  if (!hasQuery) {
+    restoreStoredFilters()
+    return
+  }
   status.value = typeof q.status === 'string' ? q.status : ''
   paymentStatus.value = typeof q.paymentStatus === 'string' ? q.paymentStatus : ''
   keyword.value = typeof q.keyword === 'string' ? q.keyword : ''
@@ -431,6 +484,7 @@ async function fetchOrders() {
   loading.value = true
   error.value = ''
   syncQuery()
+  saveStoredFilters()
   try {
     const params = { page: page.value, size: size.value, sort: sort.value, ...filterParams() }
     const { data } = await api.get('/api/admin/orders', { params })
@@ -478,22 +532,26 @@ async function updateStatus(order, nextStatus) {
   }
 }
 
-async function exportCsv() {
+async function exportCsv(ids = null) {
   if (isRangeInvalid()) {
     error.value = '开始日期不能晚于结束日期'
     return
   }
+  const selected = Array.isArray(ids) ? ids : []
   exporting.value = true
   error.value = ''
   try {
+    const params = { sort: sort.value, ...filterParams() }
+    if (selected.length) params.ids = selected.join(',')
     const { data } = await api.get('/api/admin/orders/export', {
-      params: { sort: sort.value, ...filterParams() },
+      params,
       responseType: 'blob'
     })
     const url = URL.createObjectURL(data)
     const link = document.createElement('a')
     link.href = url
-    link.download = `orders-${new Date().toISOString().slice(0, 10)}.csv`
+    const suffix = new Date().toISOString().slice(0, 10)
+    link.download = selected.length ? `orders-selected-${suffix}.csv` : `orders-${suffix}.csv`
     link.click()
     URL.revokeObjectURL(url)
   } catch (e) {
@@ -504,6 +562,92 @@ async function exportCsv() {
     error.value = '导出失败，请稍后重试'
   } finally {
     exporting.value = false
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[ch])
+}
+
+function buildReceiptsHtml(receipts) {
+  const sections = receipts.map((order) => {
+    const items = (order.items || []).map((item) => `
+      <div class="row">
+        <span class="dish">${escapeHtml(item.dishName)}（${item.portion === 'LARGE' ? '大份' : '小份'}）</span>
+        <span>× ${item.quantity}</span>
+        <span>¥ ${escapeHtml(item.totalPrice)}</span>
+      </div>`).join('')
+    return `
+      <section class="receipt">
+        <h1>好美餐厅</h1>
+        <div class="meta">订单号：#${order.id}　桌号：${order.tableNo}　人数：${order.diners}</div>
+        <div class="meta">时间：${escapeHtml(formatTime(order.createdAt))}</div>
+        ${order.customerName ? `<div class="meta">顾客：${escapeHtml(order.customerName)}</div>` : ''}
+        <div class="items">${items}</div>
+        <div class="total">合计：¥ ${escapeHtml(order.amount)}</div>
+        <div class="meta">支付方式：${payMethodLabel(order.paymentMethod)}　支付状态：${paymentLabel(order.paymentStatus)}</div>
+        <div class="meta">订单状态：${statusLabel(order.status)}</div>
+        ${order.remark ? `<div class="meta">备注：${escapeHtml(order.remark)}</div>` : ''}
+      </section>`
+  }).join('')
+
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>订单小票</title>
+    <style>
+      body { margin: 0; padding: 12px; font-family: "Microsoft YaHei", monospace; color: #111; }
+      .receipt { width: 76mm; margin: 0 auto 16px; page-break-after: always; }
+      .receipt:last-child { page-break-after: auto; }
+      h1 { font-size: 16px; text-align: center; margin: 0 0 6px; }
+      .meta { font-size: 12px; line-height: 1.6; }
+      .items { margin: 6px 0; border-top: 1px dashed #999; border-bottom: 1px dashed #999; padding: 4px 0; }
+      .row { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; line-height: 1.7; }
+      .dish { flex: 1; }
+      .total { font-size: 14px; font-weight: 700; text-align: right; margin: 6px 0; }
+      @media print { body { padding: 0; } @page { margin: 6mm; } }
+    </style></head><body>${sections}</body></html>`
+}
+
+async function printSelectedReceipts() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  if (!window.confirm(`确认打印 ${ids.length} 笔订单的小票？`)) return
+
+  // 先同步打开窗口，避免异步请求后被浏览器拦截
+  const win = window.open('', '_blank')
+  if (!win) {
+    error.value = '浏览器拦截了打印窗口，请允许弹窗后重试'
+    return
+  }
+  win.document.write('<p style="font-family:sans-serif;padding:16px">正在生成小票...</p>')
+  printLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const receipts = []
+    for (const id of ids) {
+      const { data } = await api.get(`/api/admin/orders/${id}/receipt`)
+      receipts.push(data)
+    }
+    win.document.open()
+    win.document.write(buildReceiptsHtml(receipts))
+    win.document.close()
+    win.focus()
+    setTimeout(() => win.print(), 300)
+    notice.value = `已生成 ${receipts.length} 笔订单小票`
+  } catch (e) {
+    win.close()
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '生成小票失败，请稍后重试'
+  } finally {
+    printLoading.value = false
   }
 }
 

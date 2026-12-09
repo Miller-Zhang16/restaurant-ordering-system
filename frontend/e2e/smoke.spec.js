@@ -98,3 +98,17 @@ test('后台订单历史页可筛选查看', async ({ page }) => {
   await expect(page.getByText('上一页')).toBeVisible()
   await expect(page.getByText('下一页')).toBeVisible()
 })
+
+test('后台订单历史页记住最近筛选', async ({ page }) => {
+  await loginAsAdmin(page)
+  await page.getByRole('link', { name: '订单历史' }).click()
+  await expect(page.getByRole('heading', { name: '订单历史' })).toBeVisible()
+
+  await page.locator('.status-select').selectOption('COMPLETED')
+  await expect(page).toHaveURL(/status=COMPLETED/)
+
+  // 不带查询参数重新进入，应从 localStorage 恢复筛选
+  await page.goto('/admin/orders')
+  await expect(page.locator('.status-select')).toHaveValue('COMPLETED')
+  await expect(page).toHaveURL(/status=COMPLETED/)
+})
