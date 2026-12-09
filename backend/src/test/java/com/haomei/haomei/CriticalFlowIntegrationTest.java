@@ -640,6 +640,61 @@ class CriticalFlowIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    @DisplayName("支付与完成时记录时间戳")
+    void orderStatusTimestamps() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(2);
+        long orderId = createOrder(tableToken, "it-timestamps");
+
+        JsonNode started = startPay(orderId, tableToken);
+        JsonNode paid = confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+        assertFalse(paid.get("paidAt").isNull());
+        assertTrue(paid.get("completedAt").isNull());
+
+        mvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"COMPLETED\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        JsonNode receipt = adminReceipt(token, orderId);
+        assertFalse(receipt.get("paidAt").isNull());
+        assertFalse(receipt.get("completedAt").isNull());
+    }
+
+    @Test
+    @DisplayName("CSV 导出支持仅导出指定订单")
+    void adminOrderExportByIds() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(3);
+        long keepId = createOrder(tableToken, "it-export-keep");
+        long otherId = createOrder(tableToken, "it-export-other");
+
+        String body = mvc.perform(get("/api/admin/orders/export")
+                        .param("ids", String.valueOf(keepId))
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        String[] lines = body.split("\n");
+        assertEquals(2, lines.length);
+        assertTrue(lines[1].startsWith(keepId + ","));
+        assertFalse(lines[1].startsWith(otherId + ","));
+    }
+
+    private JsonNode adminReceipt(String token, long orderId) throws Exception {
+        String body = mvc.perform(get("/api/admin/orders/" + orderId + "/receipt")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body);
+    }
+
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
         String body = mvc.perform(post("/api/orders/" + orderId + "/pay/start")
                         .contentType(MediaType.APPLICATION_JSON)

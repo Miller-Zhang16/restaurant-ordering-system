@@ -8,6 +8,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+
 @Service
 public class OrderSettlementService {
 
@@ -38,6 +40,7 @@ public class OrderSettlementService {
         if (success) {
             order.setPaymentStatus(PaymentStatus.PAID);
             order.setPaid(true);
+            order.setPaidAt(Instant.now());
             order.setStatus(OrderStatus.PENDING);
         } else {
             order.setPaymentStatus(PaymentStatus.FAILED);

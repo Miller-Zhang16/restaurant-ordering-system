@@ -19,6 +19,8 @@ public record OrderResponse(
         Instant paymentExpiresAt,
         String paymentAttemptId,
         Instant paymentStartedAt,
+        Instant paidAt,
+        Instant completedAt,
         List<OrderItemResponse> items
 ) {
 }

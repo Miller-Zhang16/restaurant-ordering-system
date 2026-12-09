@@ -45,6 +45,10 @@ public class Order {
 
     private Instant paymentStartedAt;
 
+    private Instant paidAt;
+
+    private Instant completedAt;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status;
@@ -151,6 +155,22 @@ public class Order {
 
     public void setPaymentStartedAt(Instant paymentStartedAt) {
         this.paymentStartedAt = paymentStartedAt;
+    }
+
+    public Instant getPaidAt() {
+        return paidAt;
+    }
+
+    public void setPaidAt(Instant paidAt) {
+        this.paidAt = paidAt;
+    }
+
+    public Instant getCompletedAt() {
+        return completedAt;
+    }
+
+    public void setCompletedAt(Instant completedAt) {
+        this.completedAt = completedAt;
     }
 
     public OrderStatus getStatus() {

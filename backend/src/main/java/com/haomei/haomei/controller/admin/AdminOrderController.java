@@ -69,11 +69,12 @@ public class AdminOrderController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(required = false) String sort,
+            @RequestParam(required = false) List<Long> ids,
             HttpServletResponse response
     ) throws IOException {
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"orders.csv\"");
         response.setContentType("text/csv;charset=UTF-8");
-        orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to, sort, response.getOutputStream());
+        orderService.exportOrdersCsv(status, paymentStatus, keyword, from, to, sort, ids, response.getOutputStream());
     }
 
     @GetMapping("/table/{tableNo}")

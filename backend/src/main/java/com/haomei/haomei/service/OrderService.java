@@ -243,6 +243,7 @@ public class OrderService {
 
         order.setPaymentStatus(PaymentStatus.PAID);
         order.setPaid(true);
+        order.setPaidAt(Instant.now());
         order.setStatus(OrderStatus.PENDING);
         Order saved = orderRepository.save(order);
         OrderResponse resp = toResponse(saved);
@@ -384,9 +385,12 @@ public class OrderService {
     @Transactional(readOnly = true)
     public void exportOrdersCsv(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt, OutputStream output) throws IOException {
+            LocalDate from, LocalDate to, String sortOpt, List<Long> ids, OutputStream output) throws IOException {
         // 先完成筛选与排序校验，避免写出一半响应后才报错
         Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to);
+        if (ids != null && !ids.isEmpty()) {
+            spec = spec.and((root, query, cb) -> root.get("id").in(ids));
+        }
         Sort sort = buildOrderSort(sortOpt);
 
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
@@ -600,6 +604,9 @@ public class OrderService {
         if (!allowed.contains(status)) {
             throw new IllegalArgumentException("不允许从 " + order.getStatus() + " 变更为 " + status);
         }
+        if (status == OrderStatus.COMPLETED) {
+            order.setCompletedAt(Instant.now());
+        }
         order.setStatus(status);
         Order saved = orderRepository.save(order);
 
@@ -651,6 +658,8 @@ public class OrderService {
                 order.getPaymentExpiresAt(),
                 order.getPaymentAttemptId(),
                 order.getPaymentStartedAt(),
+                order.getPaidAt(),
+                order.getCompletedAt(),
                 items
         );
     }
