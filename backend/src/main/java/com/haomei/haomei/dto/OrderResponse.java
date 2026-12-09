@@ -26,6 +26,8 @@ public record OrderResponse(
         BigDecimal refundedAmount,
         Boolean archived,
         Instant archivedAt,
+        List<String> tags,
+        Boolean urgent,
         List<OrderItemResponse> items
 ) {
 }

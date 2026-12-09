@@ -1,13 +1,18 @@
 package com.haomei.haomei.service;
 
+import com.haomei.haomei.dto.AdminOrderFilters;
 import com.haomei.haomei.dto.OrderArchiveRequest;
 import com.haomei.haomei.dto.OrderCreateRequest;
 import com.haomei.haomei.dto.OrderItemCreateRequest;
 import com.haomei.haomei.dto.OrderItemResponse;
+import com.haomei.haomei.dto.OrderReconciliationResponse;
 import com.haomei.haomei.dto.OrderRefundCreateRequest;
 import com.haomei.haomei.dto.OrderRefundResponse;
+import com.haomei.haomei.dto.OrderReportResponse;
 import com.haomei.haomei.dto.OrderResponse;
 import com.haomei.haomei.dto.OrderSummaryResponse;
+import com.haomei.haomei.dto.OrderTagsBatchRequest;
+import com.haomei.haomei.dto.OrderTagsUpdateRequest;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.dto.TableBillPayFailure;
 import com.haomei.haomei.dto.TableBillPayResult;
@@ -29,6 +34,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.CriteriaUpdate;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -364,23 +370,17 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> listOrdersForAdmin(
-            String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt, String archivedOpt, int page, int size) {
+            AdminOrderFilters filters, String sortOpt, int page, int size) {
         Pageable pageable = PageRequest.of(
                 Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
                 buildOrderSort(sortOpt));
-        return toPageResponse(orderRepository.findAll(
-                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt)),
-                pageable));
+        return toPageResponse(orderRepository.findAll(buildAdminOrderSpec(filters), pageable));
     }
 
     @Transactional(readOnly = true)
-    public List<Long> listActionableOrderIdsForAdmin(
-            String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String archivedOpt) {
-        Specification<Order> spec = buildAdminOrderSpec(
-                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt))
+    public List<Long> listActionableOrderIdsForAdmin(AdminOrderFilters filters) {
+        Specification<Order> spec = buildAdminOrderSpec(filters)
                 .and((root, query, cb) -> cb.not(root.get("status").in(
                         OrderStatus.COMPLETED, OrderStatus.CANCELLED)));
 
@@ -396,12 +396,10 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public void exportOrdersCsv(
-            String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt, String archivedOpt, List<Long> ids, OutputStream output)
+            AdminOrderFilters filters, String sortOpt, List<Long> ids, OutputStream output)
             throws IOException {
         // 先完成筛选与排序校验，避免写出一半响应后才报错
-        Specification<Order> spec = buildAdminOrderSpec(
-                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
+        Specification<Order> spec = buildAdminOrderSpec(filters);
         if (ids != null && !ids.isEmpty()) {
             spec = spec.and((root, query, cb) -> root.get("id").in(ids));
         }
@@ -468,10 +466,8 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public Map<String, Long> countOrdersByStatus(
-            String paymentStatusOpt, String keywordOpt, LocalDate from, LocalDate to, String archivedOpt) {
-        Specification<Order> spec = buildAdminOrderSpec(
-                null, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
+    public Map<String, Long> countOrdersByStatus(AdminOrderFilters filters) {
+        Specification<Order> spec = buildAdminOrderSpec(filters);
 
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
         CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
@@ -497,11 +493,8 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public OrderSummaryResponse summarizeOrders(
-            String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String archivedOpt) {
-        Specification<Order> spec = buildAdminOrderSpec(
-                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
+    public OrderSummaryResponse summarizeOrders(AdminOrderFilters filters) {
+        Specification<Order> spec = buildAdminOrderSpec(filters);
         Specification<Order> paidSpec = spec.and((root, query, cb) -> cb.isTrue(root.get("paid")));
 
         // 在数据库中聚合，避免把符合条件的订单实体全部加载到内存
@@ -524,7 +517,7 @@ public class OrderService {
 
     private Sort buildOrderSort(String sortOpt) {
         if (sortOpt == null || sortOpt.isBlank()) {
-            return Sort.by(Sort.Direction.DESC, "createdAt");
+            return Sort.by(Sort.Direction.DESC, "urgent").and(Sort.by(Sort.Direction.DESC, "createdAt"));
         }
         String[] parts = sortOpt.trim().split(",");
         if (parts.length != 2) {
@@ -543,17 +536,29 @@ public class OrderService {
         } else {
             throw new IllegalArgumentException("Invalid sort direction: " + direction);
         }
-        return Sort.by(dir, field);
+        Sort sort = Sort.by(dir, field);
+        // 时间排序时加急订单优先展示，其余条件不变
+        if (field.equals("createdAt")) {
+            return Sort.by(Sort.Direction.DESC, "urgent").and(sort);
+        }
+        return sort;
     }
 
-    private Specification<Order> buildAdminOrderSpec(
-            String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, Boolean archived) {
-        final OrderStatus status = (statusOpt == null || statusOpt.isBlank()) ? null : parseStatus(statusOpt);
-        final PaymentStatus paymentStatus = (paymentStatusOpt == null || paymentStatusOpt.isBlank())
-                ? null : parsePaymentStatus(paymentStatusOpt);
+    private Specification<Order> buildAdminOrderSpec(AdminOrderFilters filters) {
+        final OrderStatus status = isBlank(filters.status()) ? null : parseStatus(filters.status());
+        final PaymentStatus paymentStatus = isBlank(filters.paymentStatus())
+                ? null : parsePaymentStatus(filters.paymentStatus());
+        final Boolean archived = parseArchived(filters.archived());
+        final String paymentMethod = isBlank(filters.paymentMethod())
+                ? null : filters.paymentMethod().trim().toUpperCase(Locale.ROOT);
+        final BigDecimal minAmount = filters.minAmount();
+        final BigDecimal maxAmount = filters.maxAmount();
+        final Integer minDiners = filters.minDiners();
+        final Integer maxDiners = filters.maxDiners();
+        final String tag = isBlank(filters.tag()) ? null : filters.tag().trim().toLowerCase(Locale.ROOT);
+        final Boolean urgent = filters.urgent();
 
-        String rawKeyword = keywordOpt == null ? "" : keywordOpt.trim();
+        String rawKeyword = filters.keyword() == null ? "" : filters.keyword().trim();
         String digits = rawKeyword.startsWith("#") ? rawKeyword.substring(1).trim() : rawKeyword;
         Long parsedKeyword = null;
         if (!digits.isEmpty()) {
@@ -568,6 +573,8 @@ public class OrderService {
         final Integer keywordTableNo = parsedKeyword == null || parsedKeyword > Integer.MAX_VALUE
                 ? null : parsedKeyword.intValue();
 
+        final LocalDate from = filters.from();
+        final LocalDate to = filters.to();
         final Instant start = from == null ? null : from.atStartOfDay(ZoneId.systemDefault()).toInstant();
         final Instant end = to == null ? null : to.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
 
@@ -581,6 +588,27 @@ public class OrderService {
             }
             if (paymentStatus != null) {
                 predicates.add(cb.equal(root.get("paymentStatus"), paymentStatus));
+            }
+            if (paymentMethod != null) {
+                predicates.add(cb.equal(cb.upper(root.get("paymentMethod")), paymentMethod));
+            }
+            if (minAmount != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("amount"), minAmount));
+            }
+            if (maxAmount != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("amount"), maxAmount));
+            }
+            if (minDiners != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("diners"), minDiners));
+            }
+            if (maxDiners != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("diners"), maxDiners));
+            }
+            if (tag != null) {
+                predicates.add(cb.like(cb.lower(root.get("tags")), "%," + tag + ",%"));
+            }
+            if (urgent != null) {
+                predicates.add(cb.equal(root.get("urgent"), urgent));
             }
             if (start != null) {
                 predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), start));
@@ -608,6 +636,10 @@ public class OrderService {
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private String csv(Object value) {
@@ -736,8 +768,9 @@ public class OrderService {
     @Transactional
     public int updateArchive(OrderArchiveRequest req) {
         boolean archived = req.archived() == null || req.archived();
-        Specification<Order> spec = buildAdminOrderSpec(
-                req.status(), req.paymentStatus(), req.keyword(), req.from(), req.to(), parseArchived("all"))
+        Specification<Order> spec = buildAdminOrderSpec(new AdminOrderFilters(
+                        req.status(), req.paymentStatus(), req.keyword(), req.from(), req.to(), "all",
+                        null, null, null, null, null, null, null))
                 .and((root, query, cb) -> root.get("status").in(
                         OrderStatus.COMPLETED, OrderStatus.CANCELLED));
         if (req.ids() != null && !req.ids().isEmpty()) {
@@ -761,6 +794,209 @@ public class OrderService {
         update.set("archivedAt", archived ? Instant.now() : null);
         update.where(updateRoot.get("id").in(ids));
         return entityManager.createQuery(update).executeUpdate();
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> listTags() {
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<String> query = cb.createQuery(String.class);
+        Root<Order> root = query.from(Order.class);
+        query.select(root.get("tags")).where(cb.isNotNull(root.get("tags")));
+        Set<String> tags = new TreeSet<>();
+        for (String raw : entityManager.createQuery(query).getResultList()) {
+            tags.addAll(tagsToList(raw));
+        }
+        return new ArrayList<>(tags);
+    }
+
+    @Transactional
+    public OrderResponse updateTags(Long id, OrderTagsUpdateRequest req) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+        if (req.tags() != null) {
+            order.setTags(toCanonicalTags(req.tags()));
+        }
+        if (req.urgent() != null) {
+            order.setUrgent(req.urgent());
+        }
+        Order saved = orderRepository.save(order);
+        OrderResponse resp = toResponse(saved);
+        realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
+        return resp;
+    }
+
+    @Transactional
+    public int batchUpdateTags(OrderTagsBatchRequest req) {
+        String addTag = normalizeTag(req.addTag());
+        if (addTag == null && req.urgent() == null) {
+            return 0;
+        }
+        int updated = 0;
+        for (Long id : req.ids()) {
+            Optional<Order> found = orderRepository.findById(id);
+            if (found.isEmpty()) {
+                continue;
+            }
+            Order order = found.get();
+            if (addTag != null) {
+                List<String> tags = tagsToList(order.getTags());
+                if (!tags.contains(addTag)) {
+                    tags.add(addTag);
+                    order.setTags(toCanonicalTags(tags));
+                }
+            }
+            if (req.urgent() != null) {
+                order.setUrgent(req.urgent());
+            }
+            orderRepository.save(order);
+            updated++;
+        }
+        return updated;
+    }
+
+    /**
+     * 按当前筛选条件生成销售报表：菜品销量排行 + 下单时段分布。
+     */
+    @Transactional(readOnly = true)
+    public OrderReportResponse getReport(AdminOrderFilters filters) {
+        Specification<Order> spec = buildAdminOrderSpec(filters);
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+
+        CriteriaQuery<Object[]> dishQuery = cb.createQuery(Object[].class);
+        Root<Order> dishRoot = dishQuery.from(Order.class);
+        Join<Order, OrderItem> item = dishRoot.join("items");
+        dishQuery.multiselect(
+                item.get("dishName"),
+                cb.sum(item.get("quantity")),
+                cb.sum(item.get("totalPrice")));
+        dishQuery.where(spec.toPredicate(dishRoot, dishQuery, cb));
+        dishQuery.groupBy(item.get("dishName"));
+        dishQuery.orderBy(cb.desc(cb.sum(item.get("quantity"))), cb.asc(item.get("dishName")));
+
+        List<OrderReportResponse.DishSalesRow> ranking = new ArrayList<>();
+        for (Object[] row : entityManager.createQuery(dishQuery).setMaxResults(20).getResultList()) {
+            ranking.add(new OrderReportResponse.DishSalesRow(
+                    (String) row[0],
+                    row[1] == null ? 0L : ((Number) row[1]).longValue(),
+                    scaleAmount(row[2])));
+        }
+
+        CriteriaQuery<Object[]> hourQuery = cb.createQuery(Object[].class);
+        Root<Order> hourRoot = hourQuery.from(Order.class);
+        hourQuery.multiselect(hourRoot.get("createdAt"), hourRoot.get("amount"));
+        hourQuery.where(spec.toPredicate(hourRoot, hourQuery, cb));
+
+        long[] counts = new long[24];
+        BigDecimal[] amounts = new BigDecimal[24];
+        Arrays.fill(amounts, BigDecimal.ZERO);
+        long totalOrders = 0;
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        for (Object[] row : entityManager.createQuery(hourQuery).getResultList()) {
+            Instant createdAt = (Instant) row[0];
+            BigDecimal amount = row[1] == null ? BigDecimal.ZERO : (BigDecimal) row[1];
+            int hour = createdAt.atZone(ZoneId.systemDefault()).getHour();
+            counts[hour]++;
+            amounts[hour] = amounts[hour].add(amount);
+            totalOrders++;
+            totalAmount = totalAmount.add(amount);
+        }
+        List<OrderReportResponse.HourlySalesRow> hourly = new ArrayList<>(24);
+        for (int hour = 0; hour < 24; hour++) {
+            hourly.add(new OrderReportResponse.HourlySalesRow(hour, counts[hour], scaleAmount(amounts[hour])));
+        }
+        return new OrderReportResponse(ranking, hourly, totalOrders, scaleAmount(totalAmount));
+    }
+
+    /**
+     * 支付对账：按支付方式汇总已支付金额与退款金额。
+     */
+    @Transactional(readOnly = true)
+    public OrderReconciliationResponse getReconciliation(AdminOrderFilters filters) {
+        Specification<Order> spec = buildAdminOrderSpec(filters)
+                .and((root, query, cb) -> cb.isTrue(root.get("paid")));
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
+        Root<Order> root = query.from(Order.class);
+        query.multiselect(
+                root.get("paymentMethod"),
+                cb.count(root),
+                cb.sum(root.get("amount")),
+                cb.sum(root.get("refundedAmount")));
+        query.where(spec.toPredicate(root, query, cb));
+        query.groupBy(root.get("paymentMethod"));
+        query.orderBy(cb.asc(root.get("paymentMethod")));
+
+        List<OrderReconciliationResponse.Row> rows = new ArrayList<>();
+        BigDecimal totalPaid = BigDecimal.ZERO;
+        BigDecimal totalRefunded = BigDecimal.ZERO;
+        for (Object[] row : entityManager.createQuery(query).getResultList()) {
+            String method = (String) row[0];
+            long paidOrders = row[1] == null ? 0L : ((Number) row[1]).longValue();
+            BigDecimal paidAmount = scaleAmount(row[2]);
+            BigDecimal refundedAmount = scaleAmount(row[3]);
+            BigDecimal net = paidAmount.subtract(refundedAmount).setScale(2, RoundingMode.HALF_UP);
+            rows.add(new OrderReconciliationResponse.Row(method, paidOrders, paidAmount, refundedAmount, net));
+            totalPaid = totalPaid.add(paidAmount);
+            totalRefunded = totalRefunded.add(refundedAmount);
+        }
+        return new OrderReconciliationResponse(
+                rows,
+                scaleAmount(totalPaid),
+                scaleAmount(totalRefunded),
+                scaleAmount(totalPaid.subtract(totalRefunded)));
+    }
+
+    private BigDecimal scaleAmount(Object value) {
+        if (value == null) {
+            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        }
+        return ((BigDecimal) value).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private String normalizeTag(String value) {
+        if (value == null) {
+            return null;
+        }
+        String tag = value.trim().replace(",", "").replace("，", "");
+        if (tag.isEmpty()) {
+            return null;
+        }
+        return tag.length() > 20 ? tag.substring(0, 20) : tag;
+    }
+
+    private String toCanonicalTags(List<String> tags) {
+        LinkedHashSet<String> normalized = new LinkedHashSet<>();
+        for (String tag : tags) {
+            String value = normalizeTag(tag);
+            if (value != null) {
+                normalized.add(value);
+            }
+            if (normalized.size() >= 10) {
+                break;
+            }
+        }
+        StringBuilder sb = new StringBuilder(",");
+        for (String tag : normalized) {
+            if (sb.length() + tag.length() + 2 > 255) {
+                break;
+            }
+            sb.append(tag).append(',');
+        }
+        return sb.length() == 1 ? null : sb.toString();
+    }
+
+    private List<String> tagsToList(String raw) {
+        List<String> tags = new ArrayList<>();
+        if (raw == null || raw.isBlank()) {
+            return tags;
+        }
+        for (String part : raw.split(",")) {
+            String tag = part.trim();
+            if (!tag.isEmpty()) {
+                tags.add(tag);
+            }
+        }
+        return tags;
     }
 
     private OrderRefundResponse toRefundResponse(OrderRefund refund) {
@@ -844,6 +1080,8 @@ public class OrderService {
                 order.getRefundedAmount(),
                 order.isArchived(),
                 order.getArchivedAt(),
+                tagsToList(order.getTags()),
+                order.isUrgent(),
                 items
         );
     }

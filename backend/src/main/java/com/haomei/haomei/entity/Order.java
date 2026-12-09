@@ -62,6 +62,12 @@ public class Order {
 
     private Instant archivedAt;
 
+    // 逗号分隔并首尾带逗号的标签串（如 ",加急,VIP,"），便于 LIKE 精确匹配单个标签
+    private String tags;
+
+    @Column(nullable = false)
+    private boolean urgent = false;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status;
@@ -224,6 +230,22 @@ public class Order {
 
     public void setArchivedAt(Instant archivedAt) {
         this.archivedAt = archivedAt;
+    }
+
+    public String getTags() {
+        return tags;
+    }
+
+    public void setTags(String tags) {
+        this.tags = tags;
+    }
+
+    public boolean isUrgent() {
+        return urgent;
+    }
+
+    public void setUrgent(boolean urgent) {
+        this.urgent = urgent;
     }
 
     public OrderStatus getStatus() {

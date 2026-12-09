@@ -58,11 +58,16 @@ class CriticalFlowIntegrationTest {
     private OrderRepository orderRepository;
 
     @Autowired
+    private com.haomei.haomei.repository.OrderRefundRepository orderRefundRepository;
+
+    @Autowired
     private PaymentExpiryJob paymentExpiryJob;
 
     @BeforeEach
     void cleanOrders() {
         // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
+        // 先清退款记录：SQLite 删除订单后可能复用主键，残留退款会串到新订单上
+        orderRefundRepository.deleteAll();
         orderRepository.deleteAll();
     }
 
@@ -867,6 +872,121 @@ class CriticalFlowIntegrationTest {
         assertEquals("好美餐厅二店", updated.get("storeName").asText());
         assertEquals("人民路 1 号", updated.get("address").asText());
         assertFalse(updated.get("showItems").asBoolean());
+    }
+
+    @Test
+    @DisplayName("高级筛选支持支付方式、金额与人数区间")
+    void adminAdvancedFilters() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(1);
+        long wechatId = createOrder(tableToken, "it-filter-wechat");
+        long unpaidId = createOrder(tableToken, "it-filter-unpaid");
+        JsonNode started = startPay(wechatId, tableToken);
+        confirmPay(wechatId, tableToken, started.get("paymentAttemptId").asText(), true);
+
+        JsonNode wechat = adminOrders(token, "paymentMethod=WECHAT&size=100");
+        assertTrue(containsOrder(wechat, wechatId));
+        assertFalse(containsOrder(wechat, unpaidId));
+
+        JsonNode bigAmount = adminOrders(token, "minAmount=99999&size=100");
+        assertEquals(0, bigAmount.get("total").asLong());
+
+        JsonNode smallDiners = adminOrders(token, "minDiners=3&size=100");
+        assertEquals(0, smallDiners.get("total").asLong());
+    }
+
+    @Test
+    @DisplayName("订单标签与加急标记可更新、筛选与批量追加")
+    void adminOrderTagsAndUrgent() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(2);
+        long olderId = createOrder(tableToken, "it-tag-older");
+        long newerId = createOrder(tableToken, "it-tag-newer");
+
+        String body = mvc.perform(patch("/api/admin/orders/" + olderId + "/tags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tags\":[\"VIP\",\"加急\"],\"urgent\":true}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode tagged = objectMapper.readTree(body);
+        assertTrue(tagged.get("urgent").asBoolean());
+        assertEquals(2, tagged.get("tags").size());
+
+        String tagsBody = mvc.perform(get("/api/admin/orders/tags")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(tagsBody.contains("VIP"));
+
+        JsonNode byTag = adminOrders(token, "tag=VIP&urgent=true&size=100");
+        assertTrue(containsOrder(byTag, olderId));
+        assertFalse(containsOrder(byTag, newerId));
+
+        // 默认时间倒序下，加急订单优先展示
+        JsonNode sorted = adminOrders(token, "size=100");
+        assertEquals(olderId, sorted.get("items").get(0).get("id").asLong());
+
+        mvc.perform(post("/api/admin/orders/tags/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + newerId + "],\"addTag\":\"外卖\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        JsonNode takeaway = adminOrders(token, "tag=外卖&size=100");
+        assertTrue(containsOrder(takeaway, newerId));
+    }
+
+    @Test
+    @DisplayName("销售报表与支付对账按筛选条件统计")
+    void adminReportAndReconciliation() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(3);
+        long orderId = createOrder(tableToken, "it-report-order");
+        JsonNode started = startPay(orderId, tableToken);
+        JsonNode paid = confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+        BigDecimal paidAmount = new BigDecimal(paid.get("amount").asText());
+
+        String reportBody = mvc.perform(get("/api/admin/orders/report")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode report = objectMapper.readTree(reportBody);
+        assertTrue(report.get("totalOrders").asLong() >= 1);
+        assertTrue(report.get("dishRanking").size() >= 1);
+        assertEquals(24, report.get("hourly").size());
+
+        mvc.perform(post("/api/admin/orders/" + orderId + "/refunds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":1.00,\"reason\":\"对账测试\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String reconcileBody = mvc.perform(get("/api/admin/orders/reconciliation")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode reconciliation = objectMapper.readTree(reconcileBody);
+        JsonNode wechatRow = null;
+        for (JsonNode row : reconciliation.get("rows")) {
+            if ("WECHAT".equals(row.get("paymentMethod").asText())) {
+                wechatRow = row;
+            }
+        }
+        assertTrue(wechatRow != null);
+        assertEquals(1, wechatRow.get("paidOrders").asLong());
+        assertEquals(0, new BigDecimal(wechatRow.get("paidAmount").asText()).compareTo(paidAmount));
+        assertEquals(0, new BigDecimal(wechatRow.get("refundedAmount").asText()).compareTo(new BigDecimal("1.00")));
+        assertEquals(0, new BigDecimal(wechatRow.get("netAmount").asText())
+                .compareTo(paidAmount.subtract(new BigDecimal("1.00"))));
     }
 
     private JsonNode adminReceipt(String token, long orderId) throws Exception {
