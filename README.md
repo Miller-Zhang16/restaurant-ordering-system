@@ -43,6 +43,10 @@
   - 新订单提示音与桌面通知，可在页面一键开关
   - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码），支持仅导出勾选订单与自定义导出字段
   - WebSocket 实时刷新，适配移动端布局
+- 后厨看板：待制作 / 制作中双列队列，催菜、开始制作、出餐，菜品一键沽清，桌台转台
+- 账号与角色：多管理员账号、店长 / 收银 / 后厨角色、登录失败锁定与登录日志
+- 会员档案：下单可填手机号，支付成功后自动建档，累计消费金额、订单数与积分（1 元 = 1 积分）
+- 运维能力：SQLite WAL、在线数据库备份下载、审计日志分页与清理、Actuator 健康检查
 - 菜品管理：新增 / 编辑 / 删除、分类、大小份规格、图片上传
 - 前后端通过 WebSocket（STOMP / SockJS）实时同步菜单与订单
 
@@ -183,7 +187,9 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 
 ### 管理接口（需 `Authorization: Bearer <token>`）
 
-- `POST /api/admin/login` 登录
+- `POST /api/admin/login` 登录（返回角色与显示名称，连续失败 5 次锁定 15 分钟）
+- `GET /api/admin/users`、`POST /api/admin/users`、`PATCH /api/admin/users/{id}`、`DELETE /api/admin/users/{id}` 账号管理（仅店长）
+- `GET /api/admin/login-logs` 最近登录日志（仅店长）
 - `GET /api/admin/tables`、`POST /api/admin/tables/{tableNo}/regenerate-token` 桌台管理
 - `GET /api/admin/dishes`、`POST /api/admin/dishes/{id}/image` 菜品与图片
 - `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`archived`、`paymentMethod`、`minAmount`、`maxAmount`、`minDiners`、`maxDiners`、`tag`、`urgent`、`page`、`size`）
@@ -195,7 +201,14 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `GET /api/admin/orders/status-counts` 各状态订单数
 - `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单、`fields` 选择导出列）
 - `GET /api/admin/orders/{id}/audit` 订单操作审计日志
+- `GET /api/admin/orders/audit-logs`、`DELETE /api/admin/orders/audit-logs?before=` 审计日志分页查询与清理
 - `GET /api/admin/orders/customer-profile?name=` 顾客消费档案
+- `GET /api/admin/orders/kds` 后厨看板（待制作 / 制作中）
+- `POST /api/admin/orders/table-transfer` 桌台转台
+- `PATCH /api/admin/dishes/{id}/availability` 菜品沽清 / 恢复
+- `GET /api/admin/customers?keyword=&page=&size=` 会员档案列表
+- `GET /api/admin/system/backup` 下载数据库备份（仅店长）
+- `GET /actuator/health` 健康检查
 - `GET /api/admin/orders/actionable-ids` 当前筛选下可批量操作的订单 ID
 - `GET /api/admin/orders/{id}/receipt` 管理员查看小票
 - `PATCH /api/admin/orders/{id}/status` 订单状态流转

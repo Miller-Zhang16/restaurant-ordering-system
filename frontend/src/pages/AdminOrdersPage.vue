@@ -87,6 +87,9 @@
           :title="desktopEnabled ? '点击关闭桌面通知' : '点击开启桌面通知'"
           @click="toggleDesktop"
         >桌面通知：{{ desktopEnabled ? '开' : '关' }}</button>
+        <RouterLink to="/admin/kds" class="link-btn">后厨看板</RouterLink>
+        <RouterLink to="/admin/members" class="link-btn">会员档案</RouterLink>
+        <button class="small-btn" @click="openAuditLogs">审计日志</button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>
     </header>
@@ -527,6 +530,41 @@
       </div>
     </div>
 
+    <div v-if="auditLogsOpen" class="receipt-overlay" @click.self="auditLogsOpen = false">
+      <div class="receipt-card report-card">
+        <div class="receipt-head">
+          <h2>操作审计日志</h2>
+          <button class="close-btn" @click="auditLogsOpen = false">×</button>
+        </div>
+        <div class="audit-toolbar">
+          <span class="muted">清理截止日期之前的历史日志：</span>
+          <input v-model="auditCleanupDate" class="filter-input" type="date" />
+          <button class="small-btn" :disabled="!auditCleanupDate" @click="cleanupAuditLogs">清理</button>
+        </div>
+        <div v-if="auditLogLoading" class="empty">加载中...</div>
+        <div v-else-if="auditLogList.length" class="audit-list">
+          <div class="audit-row audit-row-head">
+            <span>时间</span><span>操作</span><span>详情</span><span>操作人</span>
+          </div>
+          <div v-for="log in auditLogList" :key="log.id" class="audit-row">
+            <span class="audit-time">{{ formatTime(log.createdAt) }}</span>
+            <span class="audit-action">{{ log.actionLabel }}</span>
+            <span class="audit-detail">{{ log.detail || '--' }}</span>
+            <span class="muted">{{ log.operator || '--' }}</span>
+          </div>
+        </div>
+        <div v-else class="muted">暂无审计日志</div>
+        <div class="pager audit-pager">
+          <button class="small-btn" :disabled="auditLogPage <= 0 || auditLogLoading" @click="goAuditPage(auditLogPage - 1)">上一页</button>
+          <span>第 {{ auditLogPage + 1 }} / {{ Math.max(auditLogPages, 1) }} 页</span>
+          <button class="small-btn" :disabled="auditLogPage >= auditLogPages - 1 || auditLogLoading" @click="goAuditPage(auditLogPage + 1)">下一页</button>
+        </div>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="auditLogsOpen = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="exportOpen" class="receipt-overlay" @click.self="exportOpen = false">
       <div class="receipt-card">
         <div class="receipt-head">
@@ -677,6 +715,13 @@ const profileOpen = ref(false)
 const profileLoading = ref(false)
 const profileName = ref('')
 const profile = ref(null)
+const auditLogsOpen = ref(false)
+const auditLogList = ref([])
+const auditLogLoading = ref(false)
+const auditLogPage = ref(0)
+const auditLogPages = ref(0)
+const auditLogTotal = ref(0)
+const auditCleanupDate = ref('')
 
 const exportColumnOptions = [
   { key: 'id', label: '订单号' },
@@ -1763,6 +1808,57 @@ async function toggleAudit(orderId) {
   }
 }
 
+async function openAuditLogs() {
+  auditLogsOpen.value = true
+  auditLogPage.value = 0
+  await fetchAuditLogs()
+}
+
+async function fetchAuditLogs() {
+  auditLogLoading.value = true
+  try {
+    const { data } = await api.get('/api/admin/orders/audit-logs', {
+      params: { page: auditLogPage.value, size: 20 }
+    })
+    auditLogList.value = data?.items || []
+    auditLogTotal.value = data?.total || 0
+    auditLogPages.value = data?.totalPages || 0
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载审计日志失败'
+  } finally {
+    auditLogLoading.value = false
+  }
+}
+
+function goAuditPage(next) {
+  if (next < 0 || next >= auditLogPages.value) return
+  auditLogPage.value = next
+  fetchAuditLogs()
+}
+
+async function cleanupAuditLogs() {
+  if (!auditCleanupDate.value) return
+  if (!window.confirm(`确认清理 ${auditCleanupDate.value} 之前的审计日志？`)) return
+  try {
+    const { data } = await api.delete('/api/admin/orders/audit-logs', {
+      params: { before: auditCleanupDate.value }
+    })
+    notice.value = `已清理 ${Number(data?.deleted || 0)} 条审计日志`
+    auditLogPage.value = 0
+    await fetchAuditLogs()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '清理审计日志失败'
+  }
+}
+
 async function openProfile(name) {
   profileName.value = name
   profileOpen.value = true
@@ -2796,6 +2892,25 @@ tbody tr:hover {
 
 .profile-summary b {
   color: #0f172a;
+}
+
+.audit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.audit-row-head {
+  font-weight: 600;
+  color: #475569;
+}
+
+.audit-pager {
+  gap: 10px;
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

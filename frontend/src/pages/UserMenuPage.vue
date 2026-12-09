@@ -8,6 +8,10 @@
           <label>用餐人数</label>
           <input v-model.number="dinersInput" type="number" min="1" placeholder="例如：3" />
         </div>
+        <div class="row">
+          <label>手机号</label>
+          <input v-model.trim="phoneInput" type="text" maxlength="20" placeholder="可选，用于会员积分" />
+        </div>
         <button class="primary" @click="confirmDiners">确定</button>
         <div v-if="error" class="error">{{ error }}</div>
       </div>
@@ -169,6 +173,7 @@ const store = useHaomeiStore()
 const error = ref('')
 const paymentMethod = ref('WECHAT')
 const dinersInput = ref(2)
+const phoneInput = ref(store.customerPhone || '')
 const route = useRoute()
 
 const needDiners = computed(() => !store.diners)
@@ -262,6 +267,7 @@ async function confirmDiners() {
   error.value = ''
   try {
     store.setDiners(dinersInput.value)
+    store.setCustomerPhone(phoneInput.value)
     await store.fetchMyOrders()
   } catch (e) {
     error.value = e?.message || '设置失败'

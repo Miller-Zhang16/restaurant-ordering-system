@@ -27,7 +27,10 @@
       <div class="admin-head">
         <button class="theme-toggle" @click="toggleTheme">{{ themeButtonText }}</button>
         <RouterLink to="/admin/orders" class="switch-link">订单历史</RouterLink>
-        <RouterLink to="/" class="switch-link">切换到用户端</RouterLink>
+        <RouterLink to="/admin/kds" class="switch-link">后厨看板</RouterLink>
+        <RouterLink to="/admin/members" class="switch-link">会员档案</RouterLink>
+        <RouterLink v-if="canManageUsers" to="/admin/users" class="switch-link">账号管理</RouterLink>
+        <span v-if="adminName" class="admin-name">{{ adminName }}</span>
         <button class="danger" @click="logout">退出登录</button>
       </div>
 
@@ -313,6 +316,9 @@ const adminTheme = ref(localStorage.getItem('haomei_admin_theme') || 'light')
 const themeButtonText = computed(() => adminTheme.value === 'guochao' ? '切换清爽主题' : '切换国潮主题')
 
 const adminToken = ref(localStorage.getItem('haomei_admin_token') || '')
+const adminRole = ref(localStorage.getItem('haomei_admin_role') || 'ADMIN')
+const adminName = ref(localStorage.getItem('haomei_admin_name') || '')
+const canManageUsers = computed(() => adminRole.value === 'ADMIN')
 const isAuthed = computed(() => !!adminToken.value)
 
 const tables = ref([])
@@ -396,7 +402,11 @@ async function doLogin() {
   try {
     const { data } = await api.post('/api/admin/login', login)
     localStorage.setItem('haomei_admin_token', data.token)
+    localStorage.setItem('haomei_admin_role', data.role || 'ADMIN')
+    localStorage.setItem('haomei_admin_name', data.displayName || data.username || '')
     adminToken.value = data.token
+    adminRole.value = data.role || 'ADMIN'
+    adminName.value = data.displayName || data.username || ''
     await store.fetchAdminDishes()
     await store.fetchAdminOrders()
     await fetchTables()
@@ -414,8 +424,12 @@ async function doLogin() {
 
 function logout() {
   localStorage.removeItem('haomei_admin_token')
+  localStorage.removeItem('haomei_admin_role')
+  localStorage.removeItem('haomei_admin_name')
   store.disconnectRealtime()
   adminToken.value = ''
+  adminRole.value = 'ADMIN'
+  adminName.value = ''
   store.adminDishes = []
   store.adminOrders = []
   tables.value = []
@@ -828,6 +842,7 @@ onUnmounted(() => {
 }
 .grid { display: grid; grid-template-columns: 1fr 300px; gap: 14px; align-items: start; }
 .admin-head { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-bottom: 10px; }
+.admin-name { font-size: 13px; color: #475569; }
 .theme-toggle {
   background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
   border-color: #d97706;

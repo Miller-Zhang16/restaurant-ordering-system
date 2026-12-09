@@ -53,6 +53,7 @@ export const useHaomeiStore = defineStore('haomei', {
     cart: {},
     checkoutKey: '',
     customerName: localStorage.getItem('haomei_customerName') || '',
+    customerPhone: localStorage.getItem('haomei_customerPhone') || '',
     myOrders: [],
     adminOrders: [],
     wsReady: false,
@@ -66,6 +67,11 @@ export const useHaomeiStore = defineStore('haomei', {
     setCustomerName(name) {
       this.customerName = name
       localStorage.setItem('haomei_customerName', name)
+    },
+
+    setCustomerPhone(phone) {
+      this.customerPhone = phone
+      localStorage.setItem('haomei_customerPhone', phone)
     },
 
     setSelectedCategory(key) {
@@ -161,6 +167,7 @@ export const useHaomeiStore = defineStore('haomei', {
         tableToken: this.tableToken,
         diners: this.diners,
         customerName: this.customerName,
+        customerPhone: this.customerPhone,
         remark: this.remark,
         items
       }
