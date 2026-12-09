@@ -70,6 +70,7 @@ public class DishService {
         dish.setPortionOption(portionOption);
         dish.setLargePrice(resolveLargePrice(portionOption, req.largePrice()));
         dish.setCostPrice(normalizeCostPrice(req.costPrice()));
+        dish.setStock(normalizeStock(req.stock()));
         dish.setImageFilename(null);
 
         Dish saved = dishRepository.save(dish);
@@ -90,6 +91,7 @@ public class DishService {
         dish.setPortionOption(portionOption);
         dish.setLargePrice(resolveLargePrice(portionOption, req.largePrice()));
         dish.setCostPrice(normalizeCostPrice(req.costPrice()));
+        dish.setStock(normalizeStock(req.stock()));
 
         Dish saved = dishRepository.save(dish);
         DishResponse resp = toResponse(saved);
@@ -128,8 +130,20 @@ public class DishService {
                 dish.getCategory().name(),
                 dish.getPortionOption() == null ? DishPortionOption.BOTH.name() : dish.getPortionOption().name(),
                 dish.getImageFilename() == null ? null : "/api/images/" + dish.getImageFilename(),
-                dish.getCostPrice()
+                dish.getCostPrice(),
+                dish.getStock()
         );
+    }
+
+    /** null 表示不限量；负数不合法 */
+    private Integer normalizeStock(Integer stock) {
+        if (stock == null) {
+            return null;
+        }
+        if (stock < 0) {
+            throw new IllegalArgumentException("库存不能为负数");
+        }
+        return stock;
     }
 
     private BigDecimal normalizeCostPrice(BigDecimal costPrice) {

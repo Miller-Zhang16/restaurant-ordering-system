@@ -6,6 +6,7 @@ import com.haomei.haomei.dto.DishResponse;
 import com.haomei.haomei.dto.DishUpdateRequest;
 import com.haomei.haomei.service.DishService;
 import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -26,11 +27,13 @@ public class AdminDishController {
     }
 
     @PostMapping
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public DishResponse create(@Valid @RequestBody DishCreateRequest req) {
         return dishService.create(req);
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public DishResponse update(@PathVariable Long id, @Valid @RequestBody DishUpdateRequest req) {
         return dishService.update(id, req);
     }
@@ -44,6 +47,7 @@ public class AdminDishController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public void delete(@PathVariable Long id) {
         dishService.delete(id);
     }

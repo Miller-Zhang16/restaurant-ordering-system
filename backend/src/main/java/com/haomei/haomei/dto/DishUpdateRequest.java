@@ -13,7 +13,8 @@ public record DishUpdateRequest(
         @NotNull Boolean available,
         @NotNull String category,
         String portionOption,
-        BigDecimal costPrice
+        BigDecimal costPrice,
+        Integer stock
 ) {
 }
 

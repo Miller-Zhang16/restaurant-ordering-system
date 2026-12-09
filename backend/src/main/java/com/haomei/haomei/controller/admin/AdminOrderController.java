@@ -19,6 +19,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
@@ -33,9 +34,12 @@ import java.util.Map;
 public class AdminOrderController {
 
     private final OrderService orderService;
+    private final com.haomei.haomei.service.OrderAuditService orderAuditService;
 
-    public AdminOrderController(OrderService orderService) {
+    public AdminOrderController(OrderService orderService,
+                                com.haomei.haomei.service.OrderAuditService orderAuditService) {
         this.orderService = orderService;
+        this.orderAuditService = orderAuditService;
     }
 
     @GetMapping
@@ -80,14 +84,15 @@ public class AdminOrderController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
-        return orderService.pageAuditLogs(orderId, action, page, size);
+        return orderAuditService.pageAuditLogs(orderId, action, page, size);
     }
 
     @DeleteMapping("/audit-logs")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     public Map<String, Integer> cleanupAuditLogs(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate before
     ) {
-        return Map.of("deleted", orderService.cleanupAuditLogs(before));
+        return Map.of("deleted", orderAuditService.cleanupAuditLogs(before));
     }
 
     @GetMapping("/actionable-ids")
@@ -154,6 +159,7 @@ public class AdminOrderController {
     }
 
     @GetMapping("/export")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public void export(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String paymentStatus,
@@ -182,6 +188,7 @@ public class AdminOrderController {
     }
 
     @GetMapping("/report")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public OrderReportResponse report(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String paymentStatus,
@@ -203,6 +210,7 @@ public class AdminOrderController {
     }
 
     @GetMapping("/reconciliation")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public OrderReconciliationResponse reconciliation(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String paymentStatus,
@@ -235,7 +243,7 @@ public class AdminOrderController {
 
     @GetMapping("/{id}/audit")
     public List<com.haomei.haomei.dto.OrderAuditLogResponse> auditLogs(@PathVariable Long id) {
-        return orderService.listAuditLogs(id);
+        return orderAuditService.listAuditLogs(id);
     }
 
     @GetMapping("/table/{tableNo}")
@@ -261,6 +269,7 @@ public class AdminOrderController {
     }
 
     @PostMapping("/{id}/split")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public OrderResponse split(
             @PathVariable Long id,
             @Valid @RequestBody com.haomei.haomei.dto.OrderSplitRequest req,
@@ -305,6 +314,7 @@ public class AdminOrderController {
     }
 
     @PostMapping("/{id}/refunds")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public OrderRefundResponse createRefund(
             @PathVariable Long id,
             @Valid @RequestBody OrderRefundCreateRequest req,
@@ -315,6 +325,7 @@ public class AdminOrderController {
     }
 
     @PostMapping("/archive")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public Map<String, Integer> archive(@RequestBody OrderArchiveRequest req, Principal principal) {
         String operator = principal == null ? null : principal.getName();
         return Map.of("updated", orderService.updateArchive(req, operator));

@@ -7,6 +7,7 @@ import com.haomei.haomei.service.websocket.MenuUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -18,6 +19,7 @@ import java.time.Instant;
 
 @RestController
 @RequestMapping("/api/admin/dishes")
+@PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
 public class AdminDishImageController {
 
     private static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024;
@@ -70,7 +72,8 @@ public class AdminDishImageController {
                 saved.getCategory().name(),
                 saved.getPortionOption() == null ? "BOTH" : saved.getPortionOption().name(),
                 "/api/images/" + saved.getImageFilename(),
-                saved.getCostPrice()
+                saved.getCostPrice(),
+                saved.getStock()
         );
         realtimeNotificationService.broadcastMenuUpdate(new MenuUpdateMessage("UPDATED", saved.getId(), saved.getName(), resp.imageUrl()));
         return resp;

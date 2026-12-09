@@ -12,7 +12,8 @@ public record DishResponse(
         String category,
         String portionOption,
         String imageUrl,
-        BigDecimal costPrice
+        BigDecimal costPrice,
+        Integer stock
 ) {
 }
 

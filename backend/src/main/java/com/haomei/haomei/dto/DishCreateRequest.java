@@ -14,7 +14,8 @@ public record DishCreateRequest(
         @NotNull Boolean available,
         @NotBlank String category,
         String portionOption,
-        BigDecimal costPrice
+        BigDecimal costPrice,
+        Integer stock
 ) {
 }
 

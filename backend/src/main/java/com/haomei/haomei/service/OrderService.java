@@ -34,6 +34,7 @@ import com.haomei.haomei.entity.OrderRefund;
 import com.haomei.haomei.entity.OrderStatus;
 import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
+import com.haomei.haomei.service.websocket.MenuUpdateMessage;
 import com.haomei.haomei.service.websocket.OrderUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
 import jakarta.persistence.EntityManager;
@@ -149,6 +150,7 @@ public class OrderService {
         Map<Long, Dish> dishMap = dishes.stream().collect(Collectors.toMap(Dish::getId, d -> d));
 
         // Ensure all requested dishes exist and are available.
+        Map<Long, Integer> requestedQty = new LinkedHashMap<>();
         for (OrderItemCreateRequest itemReq : req.items()) {
             Dish dish = dishMap.get(itemReq.dishId());
             if (dish == null) {
@@ -156,6 +158,14 @@ public class OrderService {
             }
             if (!dish.isAvailable()) {
                 throw new IllegalArgumentException("Dish unavailable: " + dish.getName());
+            }
+            requestedQty.merge(dish.getId(), itemReq.quantity(), Integer::sum);
+        }
+        for (Map.Entry<Long, Integer> entry : requestedQty.entrySet()) {
+            Dish dish = dishMap.get(entry.getKey());
+            if (dish.getStock() != null && dish.getStock() < entry.getValue()) {
+                throw new IllegalArgumentException(
+                        "菜品「" + dish.getName() + "」库存不足，剩余 " + dish.getStock());
             }
         }
 
@@ -227,6 +237,26 @@ public class OrderService {
         order.setOriginalAmount(originalAmount.setScale(2, RoundingMode.HALF_UP));
         order.setDiscountAmount(discount);
         order.setAmount(originalAmount.subtract(discount).setScale(2, RoundingMode.HALF_UP));
+
+        // 扣减库存；库存归零时自动沽清
+        List<Dish> stockChanged = new ArrayList<>();
+        for (Map.Entry<Long, Integer> entry : requestedQty.entrySet()) {
+            Dish dish = dishMap.get(entry.getKey());
+            if (dish.getStock() == null) {
+                continue;
+            }
+            int remain = dish.getStock() - entry.getValue();
+            dish.setStock(remain);
+            if (remain <= 0) {
+                dish.setAvailable(false);
+            }
+            stockChanged.add(dish);
+        }
+        if (!stockChanged.isEmpty()) {
+            dishRepository.saveAll(stockChanged);
+            broadcastMenuUpdates(stockChanged);
+        }
+
         Order saved = orderRepository.save(order);
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
@@ -823,6 +853,10 @@ public class OrderService {
         order.setStatus(status);
         Order saved = orderRepository.save(order);
 
+        if (status == OrderStatus.CANCELLED) {
+            restockDishes(saved);
+        }
+
         String detail = orderStatusLabel(previousStatus) + " → " + orderStatusLabel(status);
         if (status == OrderStatus.CANCELLED && saved.getCancelReason() != null) {
             detail += "，原因：" + saved.getCancelReason();
@@ -1114,26 +1148,6 @@ public class OrderService {
     }
 
     /**
-     * 查询订单操作审计日志（时间倒序）。
-     */
-    @Transactional(readOnly = true)
-    public List<OrderAuditLogResponse> listAuditLogs(Long orderId) {
-        if (!orderRepository.existsById(orderId)) {
-            throw new IllegalArgumentException("Order not found: " + orderId);
-        }
-        return orderAuditLogRepository.findByOrderIdOrderByCreatedAtDescIdDesc(orderId).stream()
-                .map(log -> new OrderAuditLogResponse(
-                        log.getId(),
-                        log.getOrderId(),
-                        log.getAction(),
-                        auditActionLabel(log.getAction()),
-                        log.getDetail(),
-                        log.getOperator(),
-                        log.getCreatedAt()))
-                .toList();
-    }
-
-    /**
      * 后厨看板：待制作与制作中的订单，加急优先、下单时间升序。
      */
     @Transactional(readOnly = true)
@@ -1308,49 +1322,6 @@ public class OrderService {
         return resp;
     }
 
-    @Transactional(readOnly = true)
-    public PageResponse<OrderAuditLogResponse> pageAuditLogs(Long orderId, String action, int page, int size) {
-        Specification<OrderAuditLog> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            if (orderId != null) {
-                predicates.add(cb.equal(root.get("orderId"), orderId));
-            }
-            if (action != null && !action.isBlank()) {
-                predicates.add(cb.equal(root.get("action"), action.trim().toUpperCase(Locale.ROOT)));
-            }
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        Pageable pageable = PageRequest.of(
-                Math.max(page, 0),
-                Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
-                Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.DESC, "id")));
-        Page<OrderAuditLog> result = orderAuditLogRepository.findAll(spec, pageable);
-        var items = result.getContent().stream()
-                .map(log -> new OrderAuditLogResponse(
-                        log.getId(),
-                        log.getOrderId(),
-                        log.getAction(),
-                        auditActionLabel(log.getAction()),
-                        log.getDetail(),
-                        log.getOperator(),
-                        log.getCreatedAt()))
-                .toList();
-        return new PageResponse<>(items, result.getNumber(), result.getSize(),
-                result.getTotalElements(), result.getTotalPages());
-    }
-
-    /**
-     * 清理指定日期之前的审计日志。
-     */
-    @Transactional
-    public int cleanupAuditLogs(LocalDate before) {
-        if (before == null) {
-            throw new IllegalArgumentException("请选择清理截止日期");
-        }
-        Instant cutoff = before.atStartOfDay(ZoneId.systemDefault()).toInstant();
-        return (int) orderAuditLogRepository.deleteByCreatedAtBefore(cutoff);
-    }
-
     /**
      * 顾客消费档案：按顾客姓名统计订单数、消费金额与常点菜品。
      */
@@ -1430,22 +1401,6 @@ public class OrderService {
         }
         log.setCreatedAt(Instant.now());
         return log;
-    }
-
-    private String auditActionLabel(String action) {
-        if (action == null) {
-            return "操作";
-        }
-        return switch (action) {
-            case "STATUS_CHANGE" -> "状态变更";
-            case "REFUND" -> "退款";
-            case "TAGS" -> "标签变更";
-            case "URGENT" -> "加急标记";
-            case "ARCHIVE" -> "归档";
-            case "RESTORE" -> "恢复归档";
-            case "SPLIT" -> "拆单";
-            default -> action;
-        };
     }
 
     private BigDecimal scaleAmount(Object value) {
@@ -1630,6 +1585,39 @@ public class OrderService {
             return largePrice;
         }
         return dish.getPrice() == null ? BigDecimal.ZERO : dish.getPrice();
+    }
+
+    /** 取消订单时按明细回补库存并恢复可售状态 */
+    private void restockDishes(Order order) {
+        Map<Long, Integer> qtyByDish = new LinkedHashMap<>();
+        for (OrderItem item : order.getItems()) {
+            qtyByDish.merge(item.getDishId(), item.getQuantity(), Integer::sum);
+        }
+        if (qtyByDish.isEmpty()) {
+            return;
+        }
+        List<Dish> changed = new ArrayList<>();
+        for (Dish dish : dishRepository.findAllById(qtyByDish.keySet())) {
+            if (dish.getStock() == null) {
+                continue;
+            }
+            dish.setStock(dish.getStock() + qtyByDish.getOrDefault(dish.getId(), 0));
+            if (!dish.isAvailable()) {
+                dish.setAvailable(true);
+            }
+            changed.add(dish);
+        }
+        if (!changed.isEmpty()) {
+            dishRepository.saveAll(changed);
+            broadcastMenuUpdates(changed);
+        }
+    }
+
+    private void broadcastMenuUpdates(List<Dish> dishes) {
+        for (Dish dish : dishes) {
+            realtimeNotificationService.broadcastMenuUpdate(
+                    new MenuUpdateMessage("UPDATED", dish.getId(), dish.getName(), null));
+        }
     }
 
     private OrderUpdateMessage toWs(Order saved, OrderResponse resp) {

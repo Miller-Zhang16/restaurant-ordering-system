@@ -27,6 +27,9 @@ public class Dish {
     @Column(precision = 19, scale = 2)
     private BigDecimal costPrice;
 
+    // 库存：null 表示不限量；下单扣减，售罄自动沽清
+    private Integer stock;
+
     @Column(nullable = false)
     private boolean available;
 
@@ -81,6 +84,14 @@ public class Dish {
 
     public void setCostPrice(BigDecimal costPrice) {
         this.costPrice = costPrice;
+    }
+
+    public Integer getStock() {
+        return stock;
+    }
+
+    public void setStock(Integer stock) {
+        this.stock = stock;
     }
 
     public boolean isAvailable() {
