@@ -3,6 +3,7 @@ package com.haomei.haomei;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haomei.haomei.entity.Order;
+import com.haomei.haomei.entity.Customer;
 import com.haomei.haomei.jobs.PaymentExpiryJob;
 import com.haomei.haomei.repository.OrderRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -1205,6 +1206,157 @@ class CriticalFlowIntegrationTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body);
+    }
+
+    @Test
+    @DisplayName("优惠券与积分抵扣：下单计算优惠，支付后扣积分并累计券使用次数")
+    void couponAndPointsDiscount() throws Exception {
+        String token = adminToken();
+        mvc.perform(post("/api/admin/coupons")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"IT5\",\"name\":\"集成测试券\",\"type\":\"AMOUNT\","
+                                + "\"value\":5,\"minAmount\":0,\"totalQuantity\":0,\"enabled\":true}"))
+                .andExpect(status().isOk());
+
+        Customer member = new Customer();
+        member.setPhone("13900000001");
+        member.setName("积分测试");
+        member.setPoints(1000);
+        member.setTotalSpent(BigDecimal.ZERO);
+        member.setOrderCount(0);
+        member.setCreatedAt(Instant.now());
+        member.setUpdatedAt(Instant.now());
+        customerRepository.save(member);
+
+        String tableToken = tableToken(0);
+        long dishId = firstDishId();
+        BigDecimal dishPrice = new BigDecimal(objectMapper.readTree(
+                        mvc.perform(get("/api/dishes")).andReturn().getResponse()
+                                .getContentAsString(StandardCharsets.UTF_8))
+                .get(0).get("price").asText());
+
+        String body = objectMapper.writeValueAsString(Map.of(
+                "tableToken", tableToken,
+                "diners", 2,
+                "customerPhone", "13900000001",
+                "couponCode", "it5",
+                "usePoints", true,
+                "items", List.of(Map.of("dishId", dishId, "portion", "SMALL", "quantity", 1))
+        ));
+        JsonNode created = objectMapper.readTree(mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+
+        BigDecimal expectedOriginal = dishPrice.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal afterCoupon = expectedOriginal.subtract(new BigDecimal("5.00"));
+        int maxPointsByAmount = afterCoupon.multiply(new BigDecimal("0.5"))
+                .multiply(BigDecimal.valueOf(100))
+                .setScale(0, RoundingMode.DOWN)
+                .intValue();
+        int expectedPoints = Math.min(1000, maxPointsByAmount);
+        BigDecimal expectedAmount = afterCoupon
+                .subtract(BigDecimal.valueOf(expectedPoints).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP))
+                .setScale(2, RoundingMode.HALF_UP);
+
+        assertEquals(0, expectedOriginal.compareTo(created.get("originalAmount").decimalValue()));
+        assertEquals("IT5", created.get("couponCode").asText());
+        assertEquals(expectedPoints, created.get("pointsUsed").asInt());
+        assertEquals(0, expectedAmount.compareTo(created.get("amount").decimalValue()));
+
+        long orderId = created.get("id").asLong();
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        confirmPay(orderId, tableToken, attemptId, true);
+
+        JsonNode points = objectMapper.readTree(mvc.perform(get("/api/members/points")
+                        .param("phone", "13900000001"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        // 支付后先用掉本单积分，再按实付金额累计 1 元 1 积分
+        assertEquals(created.get("amount").intValue(), points.get("points").asInt());
+
+        JsonNode coupons = objectMapper.readTree(mvc.perform(get("/api/admin/coupons")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertEquals(1, coupons.get(0).get("usedQuantity").asInt());
+    }
+
+    @Test
+    @DisplayName("拆单：按数量拆出新订单，两单金额合计与原单一致")
+    void splitOrderKeepsTotalAmount() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(1);
+        long dishId = firstDishId();
+        BigDecimal dishPrice = new BigDecimal(objectMapper.readTree(
+                        mvc.perform(get("/api/dishes")).andReturn().getResponse()
+                                .getContentAsString(StandardCharsets.UTF_8))
+                .get(0).get("price").asText());
+
+        String body = objectMapper.writeValueAsString(Map.of(
+                "tableToken", tableToken,
+                "diners", 2,
+                "items", List.of(Map.of("dishId", dishId, "portion", "SMALL", "quantity", 2))
+        ));
+        long orderId = objectMapper.readTree(mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("id").asLong();
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        confirmPay(orderId, tableToken, attemptId, true);
+
+        JsonNode receipt = objectMapper.readTree(mvc.perform(
+                        get("/api/admin/orders/" + orderId + "/receipt")
+                                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        long itemId = receipt.get("items").get(0).get("id").asLong();
+
+        String splitBody = "{\"items\":[{\"itemId\":" + itemId + ",\"quantity\":1}]}";
+        JsonNode newOrder = objectMapper.readTree(mvc.perform(
+                        post("/api/admin/orders/" + orderId + "/split")
+                                .header("Authorization", "Bearer " + token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(splitBody))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+
+        BigDecimal half = dishPrice.setScale(2, RoundingMode.HALF_UP);
+        assertEquals(half.compareTo(newOrder.get("amount").decimalValue()), 0);
+
+        JsonNode original = objectMapper.readTree(mvc.perform(
+                        get("/api/admin/orders/" + orderId + "/receipt")
+                                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertEquals(half.compareTo(original.get("amount").decimalValue()), 0);
+        assertEquals(0, newOrder.get("amount").decimalValue()
+                .add(original.get("amount").decimalValue())
+                .compareTo(half.multiply(BigDecimal.valueOf(2))));
+    }
+
+    @Test
+    @DisplayName("经营报表：返回按日汇总与成本毛利")
+    void businessReportHasRows() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(2);
+        long orderId = createOrder(tableToken, "it-business-report");
+        String attemptId = startPay(orderId, tableToken).get("paymentAttemptId").asText();
+        confirmPay(orderId, tableToken, attemptId, true);
+
+        JsonNode report = objectMapper.readTree(mvc.perform(
+                        get("/api/admin/reports/business")
+                                .param("granularity", "day")
+                                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertTrue(report.get("totalOrders").asLong() >= 1);
+        assertTrue(report.get("rows").size() >= 1);
+        assertTrue(report.get("rows").get(0).has("grossProfit"));
     }
 
     private JsonNode startPay(long orderId, String tableToken) throws Exception {

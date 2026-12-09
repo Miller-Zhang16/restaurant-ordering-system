@@ -25,8 +25,21 @@ public class Order {
 
     private String customerPhone;
 
+    // 实付金额
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
+
+    // 原价（菜品合计），与优惠金额、实付金额一起构成完整的价格信息
+    @Column(precision = 19, scale = 2)
+    private BigDecimal originalAmount;
+
+    @Column(nullable = false, precision = 19, scale = 2)
+    private BigDecimal discountAmount = BigDecimal.ZERO;
+
+    private String couponCode;
+
+    @Column(nullable = false)
+    private int pointsUsed = 0;
 
     private String remark;
 
@@ -128,6 +141,38 @@ public class Order {
 
     public void setAmount(BigDecimal amount) {
         this.amount = amount;
+    }
+
+    public BigDecimal getOriginalAmount() {
+        return originalAmount == null ? amount : originalAmount;
+    }
+
+    public void setOriginalAmount(BigDecimal originalAmount) {
+        this.originalAmount = originalAmount;
+    }
+
+    public BigDecimal getDiscountAmount() {
+        return discountAmount == null ? BigDecimal.ZERO : discountAmount;
+    }
+
+    public void setDiscountAmount(BigDecimal discountAmount) {
+        this.discountAmount = discountAmount;
+    }
+
+    public String getCouponCode() {
+        return couponCode;
+    }
+
+    public void setCouponCode(String couponCode) {
+        this.couponCode = couponCode;
+    }
+
+    public int getPointsUsed() {
+        return pointsUsed;
+    }
+
+    public void setPointsUsed(int pointsUsed) {
+        this.pointsUsed = pointsUsed;
     }
 
     public String getRemark() {

@@ -254,6 +254,22 @@ public class AdminOrderController {
         return orderService.getReceiptForAdmin(id);
     }
 
+    /** 预结单：返回当前账单金额与明细，用于前台打印核对 */
+    @GetMapping("/{id}/prebill")
+    public OrderResponse prebill(@PathVariable Long id) {
+        return orderService.getReceiptForAdmin(id);
+    }
+
+    @PostMapping("/{id}/split")
+    public OrderResponse split(
+            @PathVariable Long id,
+            @Valid @RequestBody com.haomei.haomei.dto.OrderSplitRequest req,
+            Principal principal
+    ) {
+        String operator = principal == null ? null : principal.getName();
+        return orderService.splitOrder(id, req, operator);
+    }
+
     @PatchMapping("/{id}/status")
     public OrderResponse updateStatus(
             @PathVariable Long id,

@@ -2,6 +2,7 @@ package com.haomei.haomei;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -9,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 @SpringBootApplication
+@EnableScheduling
 public class HaomeiApplication {
     public static void main(String[] args) throws IOException {
         // SQLite 与图片存储目录若不存在则创建，避免启动/上传时报错

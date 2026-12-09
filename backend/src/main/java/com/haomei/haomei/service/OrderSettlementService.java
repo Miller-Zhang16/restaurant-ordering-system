@@ -15,10 +15,13 @@ public class OrderSettlementService {
 
     private final OrderRepository orderRepository;
     private final CustomerService customerService;
+    private final CouponService couponService;
 
-    public OrderSettlementService(OrderRepository orderRepository, CustomerService customerService) {
+    public OrderSettlementService(OrderRepository orderRepository, CustomerService customerService,
+                                  CouponService couponService) {
         this.orderRepository = orderRepository;
         this.customerService = customerService;
+        this.couponService = couponService;
     }
 
     /**
@@ -53,6 +56,8 @@ public class OrderSettlementService {
         order.setPaymentStartedAt(null);
         Order saved = orderRepository.save(order);
         if (success) {
+            customerService.deductPoints(saved.getCustomerPhone(), saved.getPointsUsed());
+            couponService.consume(saved.getCouponCode());
             customerService.accumulateOnPaid(saved);
         }
         // 事务提交后实体会变为游离态，先初始化明细，供外层组装响应使用

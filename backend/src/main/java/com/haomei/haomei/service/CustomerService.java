@@ -60,6 +60,38 @@ public class CustomerService {
         customerRepository.save(customer);
     }
 
+    /** 按手机号查询可用积分，未建档返回 0 */
+    @Transactional(readOnly = true)
+    public int findPoints(String phone) {
+        String normalized = normalizePhone(phone);
+        if (normalized == null) {
+            return 0;
+        }
+        return customerRepository.findByPhone(normalized)
+                .map(Customer::getPoints)
+                .orElse(0);
+    }
+
+    /**
+     * 支付成功后扣减本单使用的积分；余额不足时按实际余额扣减，避免负积分。
+     */
+    @Transactional
+    public void deductPoints(String phone, int points) {
+        String normalized = normalizePhone(phone);
+        if (normalized == null || points <= 0) {
+            return;
+        }
+        customerRepository.findByPhone(normalized).ifPresent(customer -> {
+            int actual = Math.min(customer.getPoints(), points);
+            if (actual <= 0) {
+                return;
+            }
+            customer.setPoints(customer.getPoints() - actual);
+            customer.setUpdatedAt(Instant.now());
+            customerRepository.save(customer);
+        });
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<CustomerResponse> list(String keyword, int page, int size) {
         String search = keyword == null ? "" : keyword.trim();

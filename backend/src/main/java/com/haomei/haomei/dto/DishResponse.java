@@ -11,7 +11,8 @@ public record DishResponse(
         Boolean available,
         String category,
         String portionOption,
-        String imageUrl
+        String imageUrl,
+        BigDecimal costPrice
 ) {
 }
 

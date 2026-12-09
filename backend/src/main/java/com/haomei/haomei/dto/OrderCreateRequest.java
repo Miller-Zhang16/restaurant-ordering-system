@@ -12,7 +12,9 @@ public record OrderCreateRequest(
         String customerName,
         String customerPhone,
         String remark,
+        // 选填：优惠券码与是否使用会员积分抵扣
+        String couponCode,
+        Boolean usePoints,
         @NotEmpty List<OrderItemCreateRequest> items
 ) {
 }
-

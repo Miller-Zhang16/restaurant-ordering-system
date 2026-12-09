@@ -23,6 +23,10 @@ public class Dish {
     @Column(precision = 19, scale = 2)
     private BigDecimal largePrice;
 
+    // 成本价，用于经营报表毛利计算；未填写按 0 计
+    @Column(precision = 19, scale = 2)
+    private BigDecimal costPrice;
+
     @Column(nullable = false)
     private boolean available;
 
@@ -69,6 +73,14 @@ public class Dish {
 
     public void setLargePrice(BigDecimal largePrice) {
         this.largePrice = largePrice;
+    }
+
+    public BigDecimal getCostPrice() {
+        return costPrice;
+    }
+
+    public void setCostPrice(BigDecimal costPrice) {
+        this.costPrice = costPrice;
     }
 
     public boolean isAvailable() {

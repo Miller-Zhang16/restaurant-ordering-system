@@ -3,6 +3,7 @@ package com.haomei.haomei.dto;
 import java.math.BigDecimal;
 
 public record OrderItemResponse(
+        Long id,
         Long dishId,
         String dishName,
         String portion,
@@ -11,4 +12,3 @@ public record OrderItemResponse(
         BigDecimal totalPrice
 ) {
 }
-

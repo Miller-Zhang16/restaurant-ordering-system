@@ -13,7 +13,8 @@ public record DishCreateRequest(
         @Positive BigDecimal largePrice,
         @NotNull Boolean available,
         @NotBlank String category,
-        String portionOption
+        String portionOption,
+        BigDecimal costPrice
 ) {
 }
 

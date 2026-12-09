@@ -12,7 +12,8 @@ public record DishUpdateRequest(
         @Positive BigDecimal largePrice,
         @NotNull Boolean available,
         @NotNull String category,
-        String portionOption
+        String portionOption,
+        BigDecimal costPrice
 ) {
 }
 

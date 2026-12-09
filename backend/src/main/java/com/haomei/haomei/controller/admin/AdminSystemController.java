@@ -1,21 +1,22 @@
 package com.haomei.haomei.controller.admin;
 
+import com.haomei.haomei.dto.BackupFileResponse;
+import com.haomei.haomei.service.BackupService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 /**
- * 系统维护：仅店长可下载数据库备份。
+ * 系统维护：数据库备份下载、备份列表与手动触发（仅店长）。
  */
 @RestController
 @RequestMapping("/api/admin/system")
@@ -23,9 +24,11 @@ import java.time.format.DateTimeFormatter;
 public class AdminSystemController {
 
     private final JdbcTemplate jdbcTemplate;
+    private final BackupService backupService;
 
-    public AdminSystemController(JdbcTemplate jdbcTemplate) {
+    public AdminSystemController(JdbcTemplate jdbcTemplate, BackupService backupService) {
         this.jdbcTemplate = jdbcTemplate;
+        this.backupService = backupService;
     }
 
     @GetMapping("/backup")
@@ -48,5 +51,27 @@ public class AdminSystemController {
         } finally {
             Files.deleteIfExists(tempFile);
         }
+    }
+
+    @GetMapping("/backups")
+    public List<BackupFileResponse> backups() throws IOException {
+        return backupService.list();
+    }
+
+    @PostMapping("/backups")
+    public BackupFileResponse createBackup() throws IOException {
+        return backupService.toResponse(backupService.createBackup());
+    }
+
+    @GetMapping("/backups/{name:.+}")
+    public void downloadBackup(@PathVariable String name, HttpServletResponse response) throws IOException {
+        Path file = backupService.resolve(name);
+        if (!Files.exists(file)) {
+            throw new IllegalArgumentException("备份不存在：" + name);
+        }
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"");
+        response.setContentType("application/octet-stream");
+        response.setContentLengthLong(Files.size(file));
+        Files.copy(file, response.getOutputStream());
     }
 }

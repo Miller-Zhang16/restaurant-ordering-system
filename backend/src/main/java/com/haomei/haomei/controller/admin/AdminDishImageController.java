@@ -69,7 +69,8 @@ public class AdminDishImageController {
                 saved.isAvailable(),
                 saved.getCategory().name(),
                 saved.getPortionOption() == null ? "BOTH" : saved.getPortionOption().name(),
-                "/api/images/" + saved.getImageFilename()
+                "/api/images/" + saved.getImageFilename(),
+                saved.getCostPrice()
         );
         realtimeNotificationService.broadcastMenuUpdate(new MenuUpdateMessage("UPDATED", saved.getId(), saved.getName(), resp.imageUrl()));
         return resp;

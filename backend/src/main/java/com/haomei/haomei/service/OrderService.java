@@ -12,6 +12,7 @@ import com.haomei.haomei.dto.OrderRefundCreateRequest;
 import com.haomei.haomei.dto.OrderRefundResponse;
 import com.haomei.haomei.dto.OrderReportResponse;
 import com.haomei.haomei.dto.OrderResponse;
+import com.haomei.haomei.dto.OrderSplitRequest;
 import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.OrderTagsBatchRequest;
 import com.haomei.haomei.dto.OrderTagsUpdateRequest;
@@ -95,6 +96,7 @@ public class OrderService {
     private final RealtimeNotificationService realtimeNotificationService;
     private final OrderSettlementService orderSettlementService;
     private final CustomerService customerService;
+    private final CouponService couponService;
     private final EntityManager entityManager;
 
     public OrderService(
@@ -106,6 +108,7 @@ public class OrderService {
             RealtimeNotificationService realtimeNotificationService,
             OrderSettlementService orderSettlementService,
             CustomerService customerService,
+            CouponService couponService,
             EntityManager entityManager
     ) {
         this.orderRepository = orderRepository;
@@ -116,6 +119,7 @@ public class OrderService {
         this.realtimeNotificationService = realtimeNotificationService;
         this.orderSettlementService = orderSettlementService;
         this.customerService = customerService;
+        this.couponService = couponService;
         this.entityManager = entityManager;
     }
 
@@ -191,7 +195,38 @@ public class OrderService {
             order.getItems().add(item);
         }
 
-        order.setAmount(amount);
+        BigDecimal originalAmount = amount;
+        BigDecimal discount = BigDecimal.ZERO;
+
+        // 优惠券：校验并计算减免
+        if (req.couponCode() != null && !req.couponCode().isBlank()) {
+            CouponService.AppliedCoupon applied = couponService.validate(req.couponCode(), originalAmount);
+            discount = discount.add(applied.discount());
+            order.setCouponCode(applied.coupon().getCode());
+        }
+
+        // 积分抵扣：100 积分 = 1 元，最多抵扣订单金额的 50%
+        BigDecimal afterCoupon = originalAmount.subtract(discount).max(BigDecimal.ZERO);
+        int pointsUsed = 0;
+        if (Boolean.TRUE.equals(req.usePoints())
+                && req.customerPhone() != null && !req.customerPhone().isBlank()) {
+            int balance = customerService.findPoints(req.customerPhone());
+            int maxByAmount = afterCoupon.multiply(new BigDecimal("0.5"))
+                    .multiply(BigDecimal.valueOf(100))
+                    .setScale(0, RoundingMode.DOWN)
+                    .intValue();
+            pointsUsed = Math.min(balance, maxByAmount);
+        }
+        if (pointsUsed > 0) {
+            BigDecimal pointsDiscount = BigDecimal.valueOf(pointsUsed)
+                    .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+            discount = discount.add(pointsDiscount).min(originalAmount);
+        }
+        discount = discount.setScale(2, RoundingMode.HALF_UP);
+        order.setPointsUsed(pointsUsed);
+        order.setOriginalAmount(originalAmount.setScale(2, RoundingMode.HALF_UP));
+        order.setDiscountAmount(discount);
+        order.setAmount(originalAmount.subtract(discount).setScale(2, RoundingMode.HALF_UP));
         Order saved = orderRepository.save(order);
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
@@ -274,6 +309,8 @@ public class OrderService {
         order.setPaidAt(Instant.now());
         order.setStatus(OrderStatus.PENDING);
         Order saved = orderRepository.save(order);
+        customerService.deductPoints(saved.getCustomerPhone(), saved.getPointsUsed());
+        couponService.consume(saved.getCouponCode());
         customerService.accumulateOnPaid(saved);
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
@@ -1140,6 +1177,137 @@ public class OrderService {
         return orders.size();
     }
 
+    /**
+     * 拆单：把订单中的部分明细拆到同一桌台的新订单。
+     * 仅待制作/制作中且未退款的订单可拆；优惠与积分按金额比例分摊，保证两单合计不变。
+     */
+    @Transactional
+    public OrderResponse splitOrder(Long id, OrderSplitRequest req, String operator) {
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
+        if (order.isArchived()) {
+            throw new IllegalArgumentException("已归档订单不能拆单");
+        }
+        if (order.getStatus() != OrderStatus.PENDING && order.getStatus() != OrderStatus.COOKING) {
+            throw new IllegalArgumentException("仅待制作/制作中的订单可以拆单");
+        }
+        if (order.getRefundedAmount().signum() > 0) {
+            throw new IllegalArgumentException("已有退款的订单不能拆单");
+        }
+        if (req == null || req.items() == null || req.items().isEmpty()) {
+            throw new IllegalArgumentException("请选择要拆出的菜品与数量");
+        }
+
+        Map<Long, OrderItem> itemMap = new HashMap<>();
+        for (OrderItem item : order.getItems()) {
+            itemMap.put(item.getId(), item);
+        }
+
+        Map<Long, Integer> splitQty = new LinkedHashMap<>();
+        for (OrderSplitRequest.Item line : req.items()) {
+            if (line.itemId() == null || line.quantity() == null || line.quantity() <= 0) {
+                throw new IllegalArgumentException("拆单数量必须大于 0");
+            }
+            OrderItem item = itemMap.get(line.itemId());
+            if (item == null) {
+                throw new IllegalArgumentException("订单明细不存在：" + line.itemId());
+            }
+            int qty = splitQty.merge(line.itemId(), line.quantity(), Integer::sum);
+            if (qty > item.getQuantity()) {
+                throw new IllegalArgumentException("拆出数量超过「" + item.getDishName() + "」的剩余数量");
+            }
+        }
+
+        BigDecimal oldGross = order.getItems().stream()
+                .map(OrderItem::getTotalPrice)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal oldDiscount = order.getDiscountAmount();
+        int oldPoints = order.getPointsUsed();
+
+        Order newOrder = new Order();
+        newOrder.setTableNo(order.getTableNo());
+        newOrder.setDiners(order.getDiners());
+        newOrder.setCustomerName(order.getCustomerName());
+        newOrder.setCustomerPhone(order.getCustomerPhone());
+        newOrder.setRemark(order.getRemark());
+        newOrder.setStatus(order.getStatus());
+        newOrder.setCreatedAt(Instant.now());
+        newOrder.setPaymentExpiresAt(order.getPaymentExpiresAt() == null
+                ? newOrder.getCreatedAt().plus(5, ChronoUnit.MINUTES)
+                : order.getPaymentExpiresAt());
+        newOrder.setPaymentMethod(order.getPaymentMethod());
+        newOrder.setPaid(order.isPaid());
+        newOrder.setPaymentStatus(order.getPaymentStatus() == null
+                ? PaymentStatus.UNPAID
+                : order.getPaymentStatus());
+        newOrder.setPaidAt(order.getPaidAt());
+        newOrder.setCompletedAt(order.getCompletedAt());
+        newOrder.setHandledBy(operator);
+        newOrder.setUrgent(order.isUrgent());
+        newOrder.setCouponCode(null);
+
+        BigDecimal splitGross = BigDecimal.ZERO;
+        List<OrderItem> originals = new ArrayList<>(order.getItems());
+        for (OrderItem origin : originals) {
+            Integer qty = splitQty.get(origin.getId());
+            if (qty == null) {
+                continue;
+            }
+            int remain = origin.getQuantity() - qty;
+            if (remain <= 0) {
+                order.getItems().remove(origin);
+            } else {
+                origin.setQuantity(remain);
+                origin.setTotalPrice(origin.getUnitPrice().multiply(BigDecimal.valueOf(remain)));
+            }
+
+            OrderItem part = new OrderItem();
+            part.setOrder(newOrder);
+            part.setDishId(origin.getDishId());
+            part.setDishName(origin.getDishName());
+            part.setQuantity(qty);
+            part.setPortion(origin.getPortion());
+            part.setUnitPrice(origin.getUnitPrice());
+            part.setTotalPrice(origin.getUnitPrice().multiply(BigDecimal.valueOf(qty)));
+            newOrder.getItems().add(part);
+            splitGross = splitGross.add(part.getTotalPrice());
+        }
+
+        BigDecimal splitDiscount = oldGross.signum() > 0
+                ? oldDiscount.multiply(splitGross).divide(oldGross, 2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        int splitPoints = oldGross.signum() > 0
+                ? BigDecimal.valueOf(oldPoints).multiply(splitGross)
+                        .divide(oldGross, 0, RoundingMode.DOWN).intValue()
+                : 0;
+
+        newOrder.setOriginalAmount(splitGross.setScale(2, RoundingMode.HALF_UP));
+        newOrder.setDiscountAmount(splitDiscount);
+        newOrder.setPointsUsed(splitPoints);
+        newOrder.setAmount(splitGross.subtract(splitDiscount).setScale(2, RoundingMode.HALF_UP));
+
+        BigDecimal remainGross = oldGross.subtract(splitGross);
+        BigDecimal remainDiscount = oldDiscount.subtract(splitDiscount);
+        order.setOriginalAmount(remainGross.setScale(2, RoundingMode.HALF_UP));
+        order.setDiscountAmount(remainDiscount);
+        order.setPointsUsed(oldPoints - splitPoints);
+        order.setAmount(remainGross.subtract(remainDiscount).max(BigDecimal.ZERO)
+                .setScale(2, RoundingMode.HALF_UP));
+
+        orderRepository.save(order);
+        Order savedNew = orderRepository.save(newOrder);
+
+        recordAudit(order.getId(), "SPLIT",
+                "拆出订单 #" + savedNew.getId() + "，金额 ¥ " + savedNew.getAmount().toPlainString(), operator);
+        recordAudit(savedNew.getId(), "SPLIT",
+                "由订单 #" + order.getId() + " 拆出，金额 ¥ " + savedNew.getAmount().toPlainString(), operator);
+
+        OrderResponse resp = toResponse(savedNew);
+        realtimeNotificationService.broadcastOrderUpdate(toWs(order, toResponse(order)));
+        realtimeNotificationService.broadcastOrderUpdate(toWs(savedNew, resp));
+        return resp;
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<OrderAuditLogResponse> pageAuditLogs(Long orderId, String action, int page, int size) {
         Specification<OrderAuditLog> spec = (root, query, cb) -> {
@@ -1275,6 +1443,7 @@ public class OrderService {
             case "URGENT" -> "加急标记";
             case "ARCHIVE" -> "归档";
             case "RESTORE" -> "恢复归档";
+            case "SPLIT" -> "拆单";
             default -> action;
         };
     }
@@ -1382,6 +1551,7 @@ public class OrderService {
     private OrderResponse toResponse(Order order) {
         List<OrderItemResponse> items = order.getItems().stream()
                 .map(i -> new OrderItemResponse(
+                        i.getId(),
                         i.getDishId(),
                         i.getDishName(),
                         i.getPortion().name(),
@@ -1401,6 +1571,10 @@ public class OrderService {
                 order.getStatus().name(),
                 order.getCreatedAt(),
                 order.getAmount(),
+                order.getOriginalAmount(),
+                order.getDiscountAmount(),
+                order.getCouponCode(),
+                order.getPointsUsed(),
                 order.getPaymentMethod(),
                 order.isPaid(),
                 order.getPaymentStatus() == null ? null : order.getPaymentStatus().name(),
