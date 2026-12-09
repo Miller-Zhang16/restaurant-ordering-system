@@ -25,6 +25,7 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -406,7 +407,9 @@ public class OrderService {
                 root.get("status"),
                 root.get("paymentMethod"),
                 root.get("customerName"),
-                root.get("remark"));
+                root.get("remark"),
+                root.get("cancelReason"),
+                root.get("handledBy"));
         query.where(spec.toPredicate(root, query, cb));
 
         List<jakarta.persistence.criteria.Order> criteriaOrders = new ArrayList<>();
@@ -420,7 +423,7 @@ public class OrderService {
         Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
         // BOM 便于 Excel 正确识别 UTF-8 中文
         writer.write('\uFEFF');
-        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注\n");
+        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注,取消原因,操作人\n");
 
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault());
@@ -440,11 +443,41 @@ public class OrderService {
                         .append(csv(orderStatusLabel((OrderStatus) row[6]))).append(',')
                         .append(csv(row[7])).append(',')
                         .append(csv(row[8])).append(',')
-                        .append(csv(row[9])).append('\n');
+                        .append(csv(row[9])).append(',')
+                        .append(csv(row[10])).append(',')
+                        .append(csv(row[11])).append('\n');
                 writer.write(line.toString());
             }
         }
         writer.flush();
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Long> countOrdersByStatus(
+            String paymentStatusOpt, String keywordOpt, LocalDate from, LocalDate to) {
+        Specification<Order> spec = buildAdminOrderSpec(null, paymentStatusOpt, keywordOpt, from, to);
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
+        Root<Order> root = query.from(Order.class);
+        query.multiselect(root.get("status"), cb.count(root));
+        query.where(spec.toPredicate(root, query, cb));
+        query.groupBy(root.get("status"));
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        counts.put("ALL", 0L);
+        for (OrderStatus value : OrderStatus.values()) {
+            counts.put(value.name(), 0L);
+        }
+        long total = 0;
+        for (Object[] row : entityManager.createQuery(query).getResultList()) {
+            String statusName = ((OrderStatus) row[0]).name();
+            long count = ((Number) row[1]).longValue();
+            counts.put(statusName, count);
+            total += count;
+        }
+        counts.put("ALL", total);
+        return counts;
     }
 
     @Transactional(readOnly = true)
@@ -543,10 +576,14 @@ public class OrderService {
                         keywordPredicates.add(cb.equal(root.get("tableNo"), keywordTableNo));
                     }
                 }
-                // 关键词同时按顾客姓名模糊匹配（数字关键词也保留该能力）
-                keywordPredicates.add(cb.like(
-                        cb.lower(root.get("customerName")),
-                        "%" + rawKeyword.toLowerCase(Locale.ROOT) + "%"));
+                String like = "%" + rawKeyword.toLowerCase(Locale.ROOT) + "%";
+                // 关键词同时按顾客姓名与菜品名模糊匹配（数字关键词也保留该能力）
+                keywordPredicates.add(cb.like(cb.lower(root.get("customerName")), like));
+                Subquery<Long> dishOrderIds = query.subquery(Long.class);
+                Root<OrderItem> itemRoot = dishOrderIds.from(OrderItem.class);
+                dishOrderIds.select(itemRoot.<Order>get("order").<Long>get("id"))
+                        .where(cb.like(cb.lower(itemRoot.get("dishName")), like));
+                keywordPredicates.add(root.get("id").in(dishOrderIds));
                 predicates.add(cb.or(keywordPredicates.toArray(new Predicate[0])));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
@@ -595,6 +632,11 @@ public class OrderService {
 
     @Transactional
     public OrderResponse updateOrderStatus(Long id, String newStatus) {
+        return updateOrderStatus(id, newStatus, null, null);
+    }
+
+    @Transactional
+    public OrderResponse updateOrderStatus(Long id, String newStatus, String cancelReason, String operator) {
         Order order = orderRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
         OrderStatus status = parseStatus(newStatus);
         if (status == order.getStatus()) {
@@ -606,6 +648,12 @@ public class OrderService {
         }
         if (status == OrderStatus.COMPLETED) {
             order.setCompletedAt(Instant.now());
+        }
+        if (status == OrderStatus.CANCELLED) {
+            order.setCancelReason(cancelReason == null || cancelReason.isBlank() ? null : cancelReason.trim());
+        }
+        if (operator != null && !operator.isBlank()) {
+            order.setHandledBy(operator.trim());
         }
         order.setStatus(status);
         Order saved = orderRepository.save(order);
@@ -660,6 +708,8 @@ public class OrderService {
                 order.getPaymentStartedAt(),
                 order.getPaidAt(),
                 order.getCompletedAt(),
+                order.getCancelReason(),
+                order.getHandledBy(),
                 items
         );
     }

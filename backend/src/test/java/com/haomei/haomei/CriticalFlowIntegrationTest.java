@@ -681,8 +681,69 @@ class CriticalFlowIntegrationTest {
 
         String[] lines = body.split("\n");
         assertEquals(2, lines.length);
+        assertTrue(lines[0].contains("取消原因"));
+        assertTrue(lines[0].contains("操作人"));
         assertTrue(lines[1].startsWith(keepId + ","));
         assertFalse(lines[1].startsWith(otherId + ","));
+    }
+
+    @Test
+    @DisplayName("取消订单记录原因与操作人")
+    void adminCancelReasonAndOperator() throws Exception {
+        String token = adminToken();
+        long orderId = createOrder(tableToken(4), "it-cancel-reason");
+
+        String body = mvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELLED\",\"cancelReason\":\"顾客临时有事\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode cancelled = objectMapper.readTree(body);
+        assertEquals("顾客临时有事", cancelled.get("cancelReason").asText());
+        assertEquals("admin", cancelled.get("handledBy").asText());
+
+        JsonNode receipt = adminReceipt(token, orderId);
+        assertEquals("顾客临时有事", receipt.get("cancelReason").asText());
+        assertEquals("admin", receipt.get("handledBy").asText());
+    }
+
+    @Test
+    @DisplayName("关键词支持按菜品名搜索订单")
+    void adminOrderKeywordMatchesDishName() throws Exception {
+        String token = adminToken();
+        long orderId = createOrder(tableToken(6), "it-dish-keyword");
+        String dishName = firstDishName();
+
+        String body = mvc.perform(get("/api/admin/orders")
+                        .param("keyword", dishName)
+                        .param("size", "100")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(containsOrder(objectMapper.readTree(body), orderId));
+    }
+
+    @Test
+    @DisplayName("状态计数按其他筛选条件统计")
+    void adminStatusCounts() throws Exception {
+        String token = adminToken();
+        createOrder(tableToken(7), "it-status-counts");
+
+        String body = mvc.perform(get("/api/admin/orders/status-counts")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode counts = objectMapper.readTree(body);
+        assertEquals(1, counts.get("ALL").asLong());
+        assertEquals(1, counts.get("WAIT_PAY").asLong());
+        assertEquals(0, counts.get("COMPLETED").asLong());
     }
 
     private JsonNode adminReceipt(String token, long orderId) throws Exception {
@@ -716,6 +777,13 @@ class CriticalFlowIntegrationTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body);
+    }
+
+    private String firstDishName() throws Exception {
+        return objectMapper.readTree(
+                        mvc.perform(get("/api/dishes")).andReturn().getResponse()
+                                .getContentAsString(StandardCharsets.UTF_8))
+                .get(0).get("name").asText();
     }
 
     private long firstDishId() throws Exception {

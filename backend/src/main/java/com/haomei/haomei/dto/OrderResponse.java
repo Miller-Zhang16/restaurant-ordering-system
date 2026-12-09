@@ -21,6 +21,8 @@ public record OrderResponse(
         Instant paymentStartedAt,
         Instant paidAt,
         Instant completedAt,
+        String cancelReason,
+        String handledBy,
         List<OrderItemResponse> items
 ) {
 }

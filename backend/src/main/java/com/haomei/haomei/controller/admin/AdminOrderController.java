@@ -50,6 +50,16 @@ public class AdminOrderController {
         return orderService.listActionableOrderIdsForAdmin(status, paymentStatus, keyword, from, to);
     }
 
+    @GetMapping("/status-counts")
+    public java.util.Map<String, Long> statusCounts(
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+    ) {
+        return orderService.countOrdersByStatus(paymentStatus, keyword, from, to);
+    }
+
     @GetMapping("/summary")
     public OrderSummaryResponse summary(
             @RequestParam(required = false) String status,
@@ -96,9 +106,11 @@ public class AdminOrderController {
     @PatchMapping("/{id}/status")
     public OrderResponse updateStatus(
             @PathVariable Long id,
-            @Valid @RequestBody OrderStatusUpdateRequest req
+            @Valid @RequestBody OrderStatusUpdateRequest req,
+            java.security.Principal principal
     ) {
-        return orderService.updateOrderStatus(id, req.status());
+        String operator = principal == null ? null : principal.getName();
+        return orderService.updateOrderStatus(id, req.status(), req.cancelReason(), operator);
     }
 }
 
