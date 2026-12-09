@@ -746,6 +746,129 @@ class CriticalFlowIntegrationTest {
         assertEquals(0, counts.get("COMPLETED").asLong());
     }
 
+    @Test
+    @DisplayName("已支付订单支持部分退款且不能超额退款")
+    void adminRefundPartialAmount() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(8);
+        long orderId = createOrder(tableToken, "it-refund-partial");
+        JsonNode started = startPay(orderId, tableToken);
+        confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+
+        long unpaidId = createOrder(tableToken, "it-refund-unpaid");
+        mvc.perform(post("/api/admin/orders/" + unpaidId + "/refunds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":1.00,\"reason\":\"未支付测试\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        String body = mvc.perform(post("/api/admin/orders/" + orderId + "/refunds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":1.00,\"reason\":\"菜品不满意\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode refund = objectMapper.readTree(body);
+        assertEquals(0, new BigDecimal(refund.get("amount").asText()).compareTo(new BigDecimal("1.00")));
+        assertEquals("admin", refund.get("operator").asText());
+
+        JsonNode receipt = adminReceipt(token, orderId);
+        assertEquals(0, new BigDecimal(receipt.get("refundedAmount").asText()).compareTo(new BigDecimal("1.00")));
+
+        mvc.perform(post("/api/admin/orders/" + orderId + "/refunds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":99999.00,\"reason\":\"超额\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        String listBody = mvc.perform(get("/api/admin/orders/" + orderId + "/refunds")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertEquals(1, objectMapper.readTree(listBody).size());
+    }
+
+    @Test
+    @DisplayName("仅已完成或已取消订单可归档，并可按状态筛选")
+    void adminArchiveOrders() throws Exception {
+        String token = adminToken();
+        long orderId = createOrder(tableToken(9), "it-archive-order");
+        String activeBody = mvc.perform(post("/api/admin/orders/archive")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + orderId + "],\"archived\":true}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertEquals(0, objectMapper.readTree(activeBody).get("updated").asInt());
+
+        mvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELLED\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String archivedBody = mvc.perform(post("/api/admin/orders/archive")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + orderId + "],\"archived\":true}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertEquals(1, objectMapper.readTree(archivedBody).get("updated").asInt());
+
+        // 默认只看未归档
+        assertFalse(containsOrder(adminOrders(token, "size=100"), orderId));
+        // 归档视图可见
+        assertTrue(containsOrder(adminOrders(token, "archived=true&size=100"), orderId));
+
+        mvc.perform(post("/api/admin/orders/archive")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + orderId + "],\"archived\":false}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        assertTrue(containsOrder(adminOrders(token, "size=100"), orderId));
+    }
+
+    @Test
+    @DisplayName("门店小票设置支持读取默认值与更新")
+    void adminStoreSettings() throws Exception {
+        String token = adminToken();
+
+        String defaultBody = mvc.perform(get("/api/admin/settings/store")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertEquals("好美餐厅", objectMapper.readTree(defaultBody).get("storeName").asText());
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/api/admin/settings/store")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"storeName\":\"好美餐厅二店\",\"address\":\"人民路 1 号\",\"phone\":\"010-12345678\","
+                                + "\"footerText\":\"欢迎再来\",\"showItems\":false}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String updatedBody = mvc.perform(get("/api/admin/settings/store")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode updated = objectMapper.readTree(updatedBody);
+        assertEquals("好美餐厅二店", updated.get("storeName").asText());
+        assertEquals("人民路 1 号", updated.get("address").asText());
+        assertFalse(updated.get("showItems").asBoolean());
+    }
+
     private JsonNode adminReceipt(String token, long orderId) throws Exception {
         String body = mvc.perform(get("/api/admin/orders/" + orderId + "/receipt")
                         .header("Authorization", "Bearer " + token))

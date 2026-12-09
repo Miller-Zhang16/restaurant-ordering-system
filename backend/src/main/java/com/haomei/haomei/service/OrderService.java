@@ -1,20 +1,25 @@
 package com.haomei.haomei.service;
 
+import com.haomei.haomei.dto.OrderArchiveRequest;
 import com.haomei.haomei.dto.OrderCreateRequest;
 import com.haomei.haomei.dto.OrderItemCreateRequest;
 import com.haomei.haomei.dto.OrderItemResponse;
+import com.haomei.haomei.dto.OrderRefundCreateRequest;
+import com.haomei.haomei.dto.OrderRefundResponse;
 import com.haomei.haomei.dto.OrderResponse;
 import com.haomei.haomei.dto.OrderSummaryResponse;
 import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.dto.TableBillPayFailure;
 import com.haomei.haomei.dto.TableBillPayResult;
 import com.haomei.haomei.repository.DishRepository;
+import com.haomei.haomei.repository.OrderRefundRepository;
 import com.haomei.haomei.repository.OrderRepository;
 import com.haomei.haomei.repository.TableSessionRepository;
 import com.haomei.haomei.entity.Dish;
 import com.haomei.haomei.entity.DishPortionOption;
 import com.haomei.haomei.entity.Order;
 import com.haomei.haomei.entity.OrderItem;
+import com.haomei.haomei.entity.OrderRefund;
 import com.haomei.haomei.entity.OrderStatus;
 import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
@@ -23,6 +28,7 @@ import com.haomei.haomei.service.websocket.RealtimeNotificationService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.CriteriaUpdate;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -71,6 +77,7 @@ public class OrderService {
     }
 
     private final OrderRepository orderRepository;
+    private final OrderRefundRepository orderRefundRepository;
     private final DishRepository dishRepository;
     private final TableSessionRepository tableSessionRepository;
     private final RealtimeNotificationService realtimeNotificationService;
@@ -79,6 +86,7 @@ public class OrderService {
 
     public OrderService(
             OrderRepository orderRepository,
+            OrderRefundRepository orderRefundRepository,
             DishRepository dishRepository,
             TableSessionRepository tableSessionRepository,
             RealtimeNotificationService realtimeNotificationService,
@@ -86,6 +94,7 @@ public class OrderService {
             EntityManager entityManager
     ) {
         this.orderRepository = orderRepository;
+        this.orderRefundRepository = orderRefundRepository;
         this.dishRepository = dishRepository;
         this.tableSessionRepository = tableSessionRepository;
         this.realtimeNotificationService = realtimeNotificationService;
@@ -356,20 +365,22 @@ public class OrderService {
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> listOrdersForAdmin(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt, int page, int size) {
+            LocalDate from, LocalDate to, String sortOpt, String archivedOpt, int page, int size) {
         Pageable pageable = PageRequest.of(
                 Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE),
                 buildOrderSort(sortOpt));
         return toPageResponse(orderRepository.findAll(
-                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to), pageable));
+                buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt)),
+                pageable));
     }
 
     @Transactional(readOnly = true)
     public List<Long> listActionableOrderIdsForAdmin(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to) {
-        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to)
+            LocalDate from, LocalDate to, String archivedOpt) {
+        Specification<Order> spec = buildAdminOrderSpec(
+                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt))
                 .and((root, query, cb) -> cb.not(root.get("status").in(
                         OrderStatus.COMPLETED, OrderStatus.CANCELLED)));
 
@@ -386,9 +397,11 @@ public class OrderService {
     @Transactional(readOnly = true)
     public void exportOrdersCsv(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to, String sortOpt, List<Long> ids, OutputStream output) throws IOException {
+            LocalDate from, LocalDate to, String sortOpt, String archivedOpt, List<Long> ids, OutputStream output)
+            throws IOException {
         // 先完成筛选与排序校验，避免写出一半响应后才报错
-        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to);
+        Specification<Order> spec = buildAdminOrderSpec(
+                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
         if (ids != null && !ids.isEmpty()) {
             spec = spec.and((root, query, cb) -> root.get("id").in(ids));
         }
@@ -409,7 +422,8 @@ public class OrderService {
                 root.get("customerName"),
                 root.get("remark"),
                 root.get("cancelReason"),
-                root.get("handledBy"));
+                root.get("handledBy"),
+                root.get("refundedAmount"));
         query.where(spec.toPredicate(root, query, cb));
 
         List<jakarta.persistence.criteria.Order> criteriaOrders = new ArrayList<>();
@@ -423,7 +437,7 @@ public class OrderService {
         Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
         // BOM 便于 Excel 正确识别 UTF-8 中文
         writer.write('\uFEFF');
-        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注,取消原因,操作人\n");
+        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注,取消原因,操作人,退款金额(元)\n");
 
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneId.systemDefault());
@@ -445,7 +459,8 @@ public class OrderService {
                         .append(csv(row[8])).append(',')
                         .append(csv(row[9])).append(',')
                         .append(csv(row[10])).append(',')
-                        .append(csv(row[11])).append('\n');
+                        .append(csv(row[11])).append(',')
+                        .append(csv(row[12] == null ? null : ((BigDecimal) row[12]).toPlainString())).append('\n');
                 writer.write(line.toString());
             }
         }
@@ -454,8 +469,9 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public Map<String, Long> countOrdersByStatus(
-            String paymentStatusOpt, String keywordOpt, LocalDate from, LocalDate to) {
-        Specification<Order> spec = buildAdminOrderSpec(null, paymentStatusOpt, keywordOpt, from, to);
+            String paymentStatusOpt, String keywordOpt, LocalDate from, LocalDate to, String archivedOpt) {
+        Specification<Order> spec = buildAdminOrderSpec(
+                null, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
 
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
         CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
@@ -483,8 +499,9 @@ public class OrderService {
     @Transactional(readOnly = true)
     public OrderSummaryResponse summarizeOrders(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to) {
-        Specification<Order> spec = buildAdminOrderSpec(statusOpt, paymentStatusOpt, keywordOpt, from, to);
+            LocalDate from, LocalDate to, String archivedOpt) {
+        Specification<Order> spec = buildAdminOrderSpec(
+                statusOpt, paymentStatusOpt, keywordOpt, from, to, parseArchived(archivedOpt));
         Specification<Order> paidSpec = spec.and((root, query, cb) -> cb.isTrue(root.get("paid")));
 
         // 在数据库中聚合，避免把符合条件的订单实体全部加载到内存
@@ -531,7 +548,7 @@ public class OrderService {
 
     private Specification<Order> buildAdminOrderSpec(
             String statusOpt, String paymentStatusOpt, String keywordOpt,
-            LocalDate from, LocalDate to) {
+            LocalDate from, LocalDate to, Boolean archived) {
         final OrderStatus status = (statusOpt == null || statusOpt.isBlank()) ? null : parseStatus(statusOpt);
         final PaymentStatus paymentStatus = (paymentStatusOpt == null || paymentStatusOpt.isBlank())
                 ? null : parsePaymentStatus(paymentStatusOpt);
@@ -556,6 +573,9 @@ public class OrderService {
 
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (archived != null) {
+                predicates.add(cb.equal(root.get("archived"), archived));
+            }
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
             }
@@ -663,6 +683,97 @@ public class OrderService {
         return resp;
     }
 
+    @Transactional(readOnly = true)
+    public List<OrderRefundResponse> listRefunds(Long orderId) {
+        if (!orderRepository.existsById(orderId)) {
+            throw new IllegalArgumentException("Order not found: " + orderId);
+        }
+        return orderRefundRepository.findByOrderIdOrderByCreatedAtDesc(orderId).stream()
+                .map(this::toRefundResponse)
+                .toList();
+    }
+
+    @Transactional
+    public OrderRefundResponse createRefund(Long orderId, OrderRefundCreateRequest req, String operator) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
+        if (!order.isPaid()) {
+            throw new IllegalArgumentException("未支付订单不能退款");
+        }
+        BigDecimal amount = req.amount() == null
+                ? BigDecimal.ZERO
+                : req.amount().setScale(2, RoundingMode.HALF_UP);
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("退款金额必须大于0");
+        }
+        BigDecimal refundable = order.getAmount().subtract(order.getRefundedAmount()).setScale(2, RoundingMode.HALF_UP);
+        if (amount.compareTo(refundable) > 0) {
+            throw new IllegalArgumentException("退款金额不能超过可退金额 ¥ " + refundable.toPlainString());
+        }
+
+        OrderRefund refund = new OrderRefund();
+        refund.setOrderId(order.getId());
+        refund.setAmount(amount);
+        refund.setReason(req.reason() == null || req.reason().isBlank() ? null : req.reason().trim());
+        refund.setOperator(operator == null || operator.isBlank() ? null : operator.trim());
+        refund.setCreatedAt(Instant.now());
+        OrderRefund savedRefund = orderRefundRepository.save(refund);
+
+        order.setRefundedAmount(order.getRefundedAmount().add(amount));
+        Order savedOrder = orderRepository.save(order);
+
+        // 推送订单变更，让后台列表上的已退款金额实时更新
+        OrderResponse resp = toResponse(savedOrder);
+        realtimeNotificationService.broadcastOrderUpdate(toWs(savedOrder, resp));
+        return toRefundResponse(savedRefund);
+    }
+
+    /**
+     * 批量归档/恢复历史订单。传 ids 时按订单号处理，否则按筛选条件处理；仅处理已完成/已取消订单。
+     *
+     * @return 实际更新的订单数
+     */
+    @Transactional
+    public int updateArchive(OrderArchiveRequest req) {
+        boolean archived = req.archived() == null || req.archived();
+        Specification<Order> spec = buildAdminOrderSpec(
+                req.status(), req.paymentStatus(), req.keyword(), req.from(), req.to(), parseArchived("all"))
+                .and((root, query, cb) -> root.get("status").in(
+                        OrderStatus.COMPLETED, OrderStatus.CANCELLED));
+        if (req.ids() != null && !req.ids().isEmpty()) {
+            spec = spec.and((root, query, cb) -> root.get("id").in(req.ids()));
+        }
+
+        // 先取出目标 ID，再用批量 UPDATE，避免逐个加载订单
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> idQuery = cb.createQuery(Long.class);
+        Root<Order> idRoot = idQuery.from(Order.class);
+        idQuery.select(idRoot.get("id"));
+        idQuery.where(spec.toPredicate(idRoot, idQuery, cb));
+        List<Long> ids = entityManager.createQuery(idQuery).getResultList();
+        if (ids.isEmpty()) {
+            return 0;
+        }
+
+        CriteriaUpdate<Order> update = cb.createCriteriaUpdate(Order.class);
+        Root<Order> updateRoot = update.from(Order.class);
+        update.set("archived", archived);
+        update.set("archivedAt", archived ? Instant.now() : null);
+        update.where(updateRoot.get("id").in(ids));
+        return entityManager.createQuery(update).executeUpdate();
+    }
+
+    private OrderRefundResponse toRefundResponse(OrderRefund refund) {
+        return new OrderRefundResponse(
+                refund.getId(),
+                refund.getOrderId(),
+                refund.getAmount(),
+                refund.getReason(),
+                refund.getOperator(),
+                refund.getCreatedAt()
+        );
+    }
+
     private OrderStatus parseStatus(String status) {
         try {
             return OrderStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
@@ -677,6 +788,26 @@ public class OrderService {
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid paymentStatus: " + paymentStatus);
         }
+    }
+
+    /**
+     * 归档筛选：缺省只看未归档；all 表示不限归档状态。
+     */
+    private Boolean parseArchived(String archivedOpt) {
+        if (archivedOpt == null || archivedOpt.isBlank()) {
+            return Boolean.FALSE;
+        }
+        String value = archivedOpt.trim();
+        if ("all".equalsIgnoreCase(value)) {
+            return null;
+        }
+        if ("true".equalsIgnoreCase(value)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return Boolean.FALSE;
+        }
+        throw new IllegalArgumentException("Invalid archived: " + archivedOpt);
     }
 
     private OrderResponse toResponse(Order order) {
@@ -710,6 +841,9 @@ public class OrderService {
                 order.getCompletedAt(),
                 order.getCancelReason(),
                 order.getHandledBy(),
+                order.getRefundedAmount(),
+                order.isArchived(),
+                order.getArchivedAt(),
                 items
         );
     }

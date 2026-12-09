@@ -53,6 +53,15 @@ public class Order {
 
     private String handledBy;
 
+    // 已退款金额（累计），可退余额 = amount - refundedAmount
+    @Column(nullable = false, precision = 19, scale = 2)
+    private BigDecimal refundedAmount = BigDecimal.ZERO;
+
+    @Column(nullable = false)
+    private boolean archived = false;
+
+    private Instant archivedAt;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status;
@@ -191,6 +200,30 @@ public class Order {
 
     public void setHandledBy(String handledBy) {
         this.handledBy = handledBy;
+    }
+
+    public BigDecimal getRefundedAmount() {
+        return refundedAmount == null ? BigDecimal.ZERO : refundedAmount;
+    }
+
+    public void setRefundedAmount(BigDecimal refundedAmount) {
+        this.refundedAmount = refundedAmount;
+    }
+
+    public boolean isArchived() {
+        return archived;
+    }
+
+    public void setArchived(boolean archived) {
+        this.archived = archived;
+    }
+
+    public Instant getArchivedAt() {
+        return archivedAt;
+    }
+
+    public void setArchivedAt(Instant archivedAt) {
+        this.archivedAt = archivedAt;
     }
 
     public OrderStatus getStatus() {

@@ -32,6 +32,7 @@ class OrderServiceSettleTableTest {
         RealtimeNotificationService realtime = mock(RealtimeNotificationService.class);
         OrderService orderService = new OrderService(
                 orderRepository,
+                mock(com.haomei.haomei.repository.OrderRefundRepository.class),
                 mock(DishRepository.class),
                 mock(TableSessionRepository.class),
                 realtime,

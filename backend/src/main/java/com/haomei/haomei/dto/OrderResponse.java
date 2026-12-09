@@ -23,6 +23,9 @@ public record OrderResponse(
         Instant completedAt,
         String cancelReason,
         String handledBy,
+        BigDecimal refundedAmount,
+        Boolean archived,
+        Instant archivedAt,
         List<OrderItemResponse> items
 ) {
 }
