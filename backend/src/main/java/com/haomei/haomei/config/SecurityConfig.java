@@ -77,6 +77,7 @@ public class SecurityConfig {
                                 "/topic/**",
                                 "/app/**",
                                 "/actuator/health",
+                                "/actuator/prometheus",
                                 "/error"
                         ).permitAll()
                         .requestMatchers("/api/admin/**")

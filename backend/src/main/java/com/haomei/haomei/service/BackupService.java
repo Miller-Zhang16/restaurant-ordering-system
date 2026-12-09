@@ -11,11 +11,17 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -89,6 +95,31 @@ public class BackupService {
                     Instant.ofEpochMilli(Files.getLastModifiedTime(file).toMillis()));
         } catch (IOException e) {
             throw new IllegalArgumentException("读取备份信息失败：" + file.getFileName());
+        }
+    }
+
+    /** 打开备份执行 SQLite integrity_check，验证文件可用性 */
+    public Map<String, Object> verify(String name) {
+        Path file = resolve(name);
+        if (!Files.exists(file)) {
+            throw new IllegalArgumentException("备份不存在：" + name);
+        }
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+             Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery("PRAGMA integrity_check")) {
+            String result = rs.next() ? rs.getString(1) : "unknown";
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("name", name);
+            body.put("ok", "ok".equalsIgnoreCase(result));
+            body.put("result", result);
+            try {
+                body.put("size", Files.size(file));
+            } catch (IOException ignored) {
+                body.put("size", 0L);
+            }
+            return body;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("备份校验失败：" + e.getMessage());
         }
     }
 

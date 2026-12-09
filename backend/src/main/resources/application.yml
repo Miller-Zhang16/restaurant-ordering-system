@@ -53,7 +53,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: never
@@ -61,4 +61,7 @@ management:
 logging:
   level:
     org.springframework.security: INFO
+  pattern:
+    # 日志中带请求 id，便于串联一次请求的多行日志
+    level: "%5p [%X{requestId:-}]"
 

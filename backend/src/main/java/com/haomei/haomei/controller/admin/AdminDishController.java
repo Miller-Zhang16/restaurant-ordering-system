@@ -26,6 +26,12 @@ public class AdminDishController {
         return dishService.listAll();
     }
 
+    /** 库存预警：返回库存低于等于阈值的菜品 */
+    @GetMapping("/low-stock")
+    public List<DishResponse> lowStock(@RequestParam(defaultValue = "5") int threshold) {
+        return dishService.lowStock(threshold);
+    }
+
     @PostMapping
     @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_CASHIER')")
     public DishResponse create(@Valid @RequestBody DishCreateRequest req) {

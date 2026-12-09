@@ -74,4 +74,10 @@ public class AdminSystemController {
         response.setContentLengthLong(Files.size(file));
         Files.copy(file, response.getOutputStream());
     }
+
+    /** 校验备份文件完整性（SQLite integrity_check） */
+    @GetMapping("/backups/{name:.+}/verify")
+    public java.util.Map<String, Object> verifyBackup(@PathVariable String name) {
+        return backupService.verify(name);
+    }
 }

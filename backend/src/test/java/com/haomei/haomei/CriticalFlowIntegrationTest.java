@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haomei.haomei.entity.Order;
 import com.haomei.haomei.entity.Customer;
+import com.haomei.haomei.entity.Dish;
+import com.haomei.haomei.entity.OrderStatus;
 import com.haomei.haomei.jobs.PaymentExpiryJob;
 import com.haomei.haomei.repository.OrderRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +72,9 @@ class CriticalFlowIntegrationTest {
     @Autowired
     private PaymentExpiryJob paymentExpiryJob;
 
+    @Autowired
+    private com.haomei.haomei.repository.DishRepository dishRepository;
+
     @BeforeEach
     void cleanOrders() {
         // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
@@ -78,6 +83,14 @@ class CriticalFlowIntegrationTest {
         orderRefundRepository.deleteAll();
         customerRepository.deleteAll();
         orderRepository.deleteAll();
+        // 重置菜品库存与可售状态，避免库存用例影响后续用例
+        for (Dish dish : dishRepository.findAll()) {
+            if (dish.getStock() != null || !dish.isAvailable()) {
+                dish.setStock(null);
+                dish.setAvailable(true);
+                dishRepository.save(dish);
+            }
+        }
     }
 
     @Test
@@ -530,7 +543,7 @@ class CriticalFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("支付超时任务将订单标记为已过期")
+    @DisplayName("支付超时任务自动取消订单并标记过期")
     void paymentExpiryJobExpiresOverdueOrders() throws Exception {
         String tableToken = tableToken(9);
         long orderId = createOrder(tableToken, "it-pay-expiry");
@@ -540,23 +553,10 @@ class CriticalFlowIntegrationTest {
         orderRepository.save(order);
         paymentExpiryJob.expireUnpaidOrders();
 
-        String body = mvc.perform(get("/api/orders")
-                        .param("tableToken", tableToken)
-                        .param("activeOnly", "true"))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString(StandardCharsets.UTF_8);
-
-        JsonNode target = null;
-        for (JsonNode node : objectMapper.readTree(body)) {
-            if (node.get("id").asLong() == orderId) {
-                target = node;
-            }
-        }
-        assertTrue(target != null);
-        assertEquals("EXPIRED", target.get("paymentStatus").asText());
-        assertEquals("WAIT_PAY", target.get("status").asText());
+        Order cancelled = orderRepository.findById(orderId).orElseThrow();
+        assertEquals(OrderStatus.CANCELLED, cancelled.getStatus());
+        assertEquals(com.haomei.haomei.entity.PaymentStatus.EXPIRED, cancelled.getPaymentStatus());
+        assertFalse(cancelled.isPaid());
     }
 
     @Test
@@ -1357,6 +1357,69 @@ class CriticalFlowIntegrationTest {
         assertTrue(report.get("totalOrders").asLong() >= 1);
         assertTrue(report.get("rows").size() >= 1);
         assertTrue(report.get("rows").get(0).has("grossProfit"));
+    }
+
+    @Test
+    @DisplayName("库存：下单原子扣减，售罄自动沽清，取消订单回补")
+    void stockDeductedSoldOutAndRestored() throws Exception {
+        String token = adminToken();
+        long dishId = firstDishId();
+        Dish dish = dishRepository.findById(dishId).orElseThrow();
+        dish.setStock(1);
+        dish.setAvailable(true);
+        dishRepository.saveAndFlush(dish);
+
+        String tableToken = tableToken(3);
+        long orderId = createOrder(tableToken, "it-stock-1");
+
+        Dish soldOut = dishRepository.findById(dishId).orElseThrow();
+        assertEquals(0, soldOut.getStock());
+        assertFalse(soldOut.isAvailable());
+
+        // 库存不足时第二单应被拒绝（使用同一个菜品，避免售罄后菜单列表变化）
+        String sameDishBody = objectMapper.writeValueAsString(Map.of(
+                "tableToken", tableToken,
+                "diners", 1,
+                "items", List.of(Map.of("dishId", dishId, "portion", "SMALL", "quantity", 1))
+        ));
+        mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(sameDishBody))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELLED\"}"))
+                .andExpect(status().isOk());
+
+        Dish restored = dishRepository.findById(dishId).orElseThrow();
+        assertEquals(1, restored.getStock());
+        assertEquals(true, restored.isAvailable());
+    }
+
+    @Test
+    @DisplayName("超时未支付订单自动取消并回补库存")
+    void expiredUnpaidOrderAutoCancelled() throws Exception {
+        long dishId = firstDishId();
+        Dish dish = dishRepository.findById(dishId).orElseThrow();
+        dish.setStock(5);
+        dish.setAvailable(true);
+        dishRepository.saveAndFlush(dish);
+
+        String tableToken = tableToken(4);
+        long orderId = createOrder(tableToken, "it-expire-1");
+
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        order.setPaymentExpiresAt(Instant.now().minusSeconds(60));
+        orderRepository.saveAndFlush(order);
+
+        paymentExpiryJob.expireUnpaidOrders();
+
+        Order expired = orderRepository.findById(orderId).orElseThrow();
+        assertEquals(OrderStatus.CANCELLED, expired.getStatus());
+        Dish restored = dishRepository.findById(dishId).orElseThrow();
+        assertEquals(5, restored.getStock());
     }
 
     private JsonNode startPay(long orderId, String tableToken) throws Exception {

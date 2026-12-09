@@ -51,8 +51,9 @@
 - 堂食流程：按明细数量拆单、预结单打印、并桌 / 转台
 - 运维能力：SQLite WAL、每日 02:00 自动备份（保留 7 份）与备份管理页、审计日志分页清理、Actuator、Swagger 接口文档
 - 菜品管理：新增 / 编辑 / 删除、分类、大小份规格、图片上传、成本价与库存
-- 库存联动：菜品库存可选维护，下单自动扣减，售罄自动沽清，取消订单回补库存
+- 库存联动：菜品库存可选维护，下单原子扣减（并发不超卖），售罄自动沽清，取消或支付超时自动回补
 - 工程化：订单查询索引、报表聚合下推、统一错误响应、审计日志独立服务、GitHub Actions 持续集成
+- 可观测：Prometheus 指标（`/actuator/prometheus`）、请求 ID 日志、默认时区 Asia/Shanghai、备份完整性校验
 - 前后端通过 WebSocket（STOMP / SockJS）实时同步菜单与订单
 
 ## 技术栈
@@ -216,7 +217,8 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `GET /api/members/points?phone=` 顾客积分查询
 - `GET /api/admin/reports/business?granularity=day|month&from=&to=` 经营报表（营业额 / 退款 / 成本 / 毛利）
 - `GET /api/admin/reports/business/export` 经营报表 Excel 导出
-- `GET /api/admin/system/backups`、`POST /api/admin/system/backups`、`GET /api/admin/system/backups/{name}` 备份列表 / 手动备份 / 下载
+- `GET /api/admin/system/backups`、`POST /api/admin/system/backups`、`GET /api/admin/system/backups/{name}`、`GET /api/admin/system/backups/{name}/verify` 备份列表 / 手动备份 / 下载 / 完整性校验
+- `GET /api/admin/dishes/low-stock?threshold=5` 库存预警
 - `GET /swagger-ui.html` OpenAPI 接口文档
 - `PATCH /api/admin/dishes/{id}/availability` 菜品沽清 / 恢复
 - `GET /api/admin/customers?keyword=&page=&size=` 会员档案列表

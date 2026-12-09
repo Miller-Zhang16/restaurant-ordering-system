@@ -34,7 +34,6 @@ import com.haomei.haomei.entity.OrderRefund;
 import com.haomei.haomei.entity.OrderStatus;
 import com.haomei.haomei.entity.PaymentStatus;
 import com.haomei.haomei.entity.Portion;
-import com.haomei.haomei.service.websocket.MenuUpdateMessage;
 import com.haomei.haomei.service.websocket.OrderUpdateMessage;
 import com.haomei.haomei.service.websocket.RealtimeNotificationService;
 import jakarta.persistence.EntityManager;
@@ -98,6 +97,7 @@ public class OrderService {
     private final OrderSettlementService orderSettlementService;
     private final CustomerService customerService;
     private final CouponService couponService;
+    private final OrderInventoryService orderInventoryService;
     private final EntityManager entityManager;
 
     public OrderService(
@@ -110,6 +110,7 @@ public class OrderService {
             OrderSettlementService orderSettlementService,
             CustomerService customerService,
             CouponService couponService,
+            OrderInventoryService orderInventoryService,
             EntityManager entityManager
     ) {
         this.orderRepository = orderRepository;
@@ -121,6 +122,7 @@ public class OrderService {
         this.orderSettlementService = orderSettlementService;
         this.customerService = customerService;
         this.couponService = couponService;
+        this.orderInventoryService = orderInventoryService;
         this.entityManager = entityManager;
     }
 
@@ -238,24 +240,8 @@ public class OrderService {
         order.setDiscountAmount(discount);
         order.setAmount(originalAmount.subtract(discount).setScale(2, RoundingMode.HALF_UP));
 
-        // 扣减库存；库存归零时自动沽清
-        List<Dish> stockChanged = new ArrayList<>();
-        for (Map.Entry<Long, Integer> entry : requestedQty.entrySet()) {
-            Dish dish = dishMap.get(entry.getKey());
-            if (dish.getStock() == null) {
-                continue;
-            }
-            int remain = dish.getStock() - entry.getValue();
-            dish.setStock(remain);
-            if (remain <= 0) {
-                dish.setAvailable(false);
-            }
-            stockChanged.add(dish);
-        }
-        if (!stockChanged.isEmpty()) {
-            dishRepository.saveAll(stockChanged);
-            broadcastMenuUpdates(stockChanged);
-        }
+        // 原子扣减库存；库存归零自动沽清
+        orderInventoryService.deduct(requestedQty, dishMap);
 
         Order saved = orderRepository.save(order);
         OrderResponse resp = toResponse(saved);
@@ -854,7 +840,7 @@ public class OrderService {
         Order saved = orderRepository.save(order);
 
         if (status == OrderStatus.CANCELLED) {
-            restockDishes(saved);
+            orderInventoryService.restock(saved);
         }
 
         String detail = orderStatusLabel(previousStatus) + " → " + orderStatusLabel(status);
@@ -1587,37 +1573,25 @@ public class OrderService {
         return dish.getPrice() == null ? BigDecimal.ZERO : dish.getPrice();
     }
 
-    /** 取消订单时按明细回补库存并恢复可售状态 */
-    private void restockDishes(Order order) {
-        Map<Long, Integer> qtyByDish = new LinkedHashMap<>();
-        for (OrderItem item : order.getItems()) {
-            qtyByDish.merge(item.getDishId(), item.getQuantity(), Integer::sum);
+    /** 待支付超时自动关单并回补库存，由定时任务调用 */
+    @Transactional
+    public int cancelExpiredOrders() {
+        List<Order> expired = orderRepository.findByStatusAndPaidFalseAndPaymentExpiresAtBeforeAndPaymentStatusNot(
+                OrderStatus.WAIT_PAY, Instant.now(), PaymentStatus.EXPIRED);
+        int count = 0;
+        for (Order order : expired) {
+            order.setStatus(OrderStatus.CANCELLED);
+            order.setCancelReason("支付超时自动取消");
+            order.setPaymentStatus(PaymentStatus.EXPIRED);
+            order.setPaid(false);
+            Order saved = orderRepository.save(order);
+            orderInventoryService.restock(saved);
+            recordAudit(saved.getId(), "STATUS_CHANGE", "支付超时自动取消", "system");
+            OrderResponse resp = toResponse(saved);
+            realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
+            count++;
         }
-        if (qtyByDish.isEmpty()) {
-            return;
-        }
-        List<Dish> changed = new ArrayList<>();
-        for (Dish dish : dishRepository.findAllById(qtyByDish.keySet())) {
-            if (dish.getStock() == null) {
-                continue;
-            }
-            dish.setStock(dish.getStock() + qtyByDish.getOrDefault(dish.getId(), 0));
-            if (!dish.isAvailable()) {
-                dish.setAvailable(true);
-            }
-            changed.add(dish);
-        }
-        if (!changed.isEmpty()) {
-            dishRepository.saveAll(changed);
-            broadcastMenuUpdates(changed);
-        }
-    }
-
-    private void broadcastMenuUpdates(List<Dish> dishes) {
-        for (Dish dish : dishes) {
-            realtimeNotificationService.broadcastMenuUpdate(
-                    new MenuUpdateMessage("UPDATED", dish.getId(), dish.getName(), null));
-        }
+        return count;
     }
 
     private OrderUpdateMessage toWs(Order saved, OrderResponse resp) {

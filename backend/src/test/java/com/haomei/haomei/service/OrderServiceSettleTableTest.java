@@ -40,6 +40,7 @@ class OrderServiceSettleTableTest {
                 settlementService,
                 mock(CustomerService.class),
                 mock(CouponService.class),
+                mock(OrderInventoryService.class),
                 mock(jakarta.persistence.EntityManager.class)
         );
 

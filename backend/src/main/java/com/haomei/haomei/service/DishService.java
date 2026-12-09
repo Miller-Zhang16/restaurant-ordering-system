@@ -119,6 +119,14 @@ public class DishService {
         realtimeNotificationService.broadcastMenuUpdate(new MenuUpdateMessage("DELETED", id, dish.getName(), null));
     }
 
+    public List<DishResponse> lowStock(int threshold) {
+        int limit = Math.max(threshold, 0);
+        return dishRepository.findByStockIsNotNullAndStockLessThanEqualOrderByStockAsc(limit)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
     private DishResponse toResponse(Dish dish) {
         return new DishResponse(
                 dish.getId(),
