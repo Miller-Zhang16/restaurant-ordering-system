@@ -22,6 +22,9 @@
 - 今日经营看板：营业额、已支付订单、总订单、客单价，近 7 天经营趋势
 - 订单历史：
   - 按状态、支付状态、关键词（订单号 / 桌号 / 顾客姓名 / 菜品名）、日期范围、排序组合筛选
+  - 高级筛选：支付方式、金额区间、人数区间、标签，支持仅看加急
+  - 销售报表：菜品销量 TOP、下单时段分布，按当前筛选生成并可导出 CSV
+  - 支付对账：按支付方式汇总已收、退款与净收入，支持导出对账 CSV
   - 状态快捷标签与各状态订单数，一键切换筛选
   - 今天 / 近 7 天 / 近 30 天快捷筛选，筛选与分页状态同步到 URL，并记住最近一次筛选
   - 筛选汇总（营业额、已支付单数、总单数、客单价）
@@ -33,6 +36,7 @@
   - 小票查看、单张打印与勾选订单批量打印，门店名称 / 地址 / 电话 / 页脚与是否打印明细可配置
   - 已支付订单支持退款与部分退款，记录退款金额、原因、操作人，展示可退余额与退款记录
   - 已完成 / 已取消订单可归档与恢复，列表可切换未归档 / 已归档 / 全部
+  - 订单标签与加急：单笔编辑、批量追加标签、批量加急，加急订单优先展示
   - 新订单提示音与桌面通知，可在页面一键开关
   - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码），支持仅导出勾选订单
   - WebSocket 实时刷新，适配移动端布局
@@ -179,7 +183,11 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `POST /api/admin/login` 登录
 - `GET /api/admin/tables`、`POST /api/admin/tables/{tableNo}/regenerate-token` 桌台管理
 - `GET /api/admin/dishes`、`POST /api/admin/dishes/{id}/image` 菜品与图片
-- `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`archived`、`page`、`size`）
+- `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`archived`、`paymentMethod`、`minAmount`、`maxAmount`、`minDiners`、`maxDiners`、`tag`、`urgent`、`page`、`size`）
+- `GET /api/admin/orders/report` 销售报表（菜品销量、时段分布）
+- `GET /api/admin/orders/reconciliation` 支付对账汇总
+- `GET /api/admin/orders/tags` 标签列表
+- `PATCH /api/admin/orders/{id}/tags`、`POST /api/admin/orders/tags/batch` 单笔与批量标签 / 加急
 - `GET /api/admin/orders/summary` 筛选汇总
 - `GET /api/admin/orders/status-counts` 各状态订单数
 - `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单）

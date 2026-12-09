@@ -63,6 +63,9 @@
         <button class="export-btn" @click="exportCsv()" :disabled="exporting || loading">
           {{ exporting ? '导出中...' : '导出 CSV' }}
         </button>
+        <button class="small-btn" :class="{ 'alert-on': showAdvanced }" @click="showAdvanced = !showAdvanced">高级筛选</button>
+        <button class="small-btn" @click="openReport">销售报表</button>
+        <button class="small-btn" @click="openReconciliation">支付对账</button>
         <button class="small-btn" @click="openStoreSettings">小票设置</button>
         <button
           class="small-btn"
@@ -79,6 +82,31 @@
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>
     </header>
+
+    <div v-if="showAdvanced" class="advanced-panel">
+      <select v-model="paymentMethod" class="payment-method-select" @change="applyFilters">
+        <option value="">全部支付方式</option>
+        <option value="WECHAT">微信支付</option>
+        <option value="ALIPAY">支付宝</option>
+        <option value="CASH">现金</option>
+      </select>
+      <input v-model="minAmount" class="filter-input range-input" type="number" min="0" step="0.01" placeholder="最低金额" @keyup.enter="applyFilters" />
+      <span class="date-sep">至</span>
+      <input v-model="maxAmount" class="filter-input range-input" type="number" min="0" step="0.01" placeholder="最高金额" @keyup.enter="applyFilters" />
+      <input v-model="minDiners" class="filter-input range-input" type="number" min="1" placeholder="最少人数" @keyup.enter="applyFilters" />
+      <span class="date-sep">至</span>
+      <input v-model="maxDiners" class="filter-input range-input" type="number" min="1" placeholder="最多人数" @keyup.enter="applyFilters" />
+      <select v-model="tagFilter" class="tag-select" @change="applyFilters">
+        <option value="">全部标签</option>
+        <option v-for="t in tagOptions" :key="t" :value="t">{{ t }}</option>
+      </select>
+      <label class="urgent-check">
+        <input v-model="urgentOnly" type="checkbox" @change="applyFilters" />
+        仅看加急
+      </label>
+      <button @click="applyFilters" :disabled="loading">应用</button>
+      <button @click="clearAdvancedFilters" :disabled="loading">清空高级筛选</button>
+    </div>
 
     <div v-if="error" class="error">{{ error }}</div>
     <div v-if="notice" class="notice">{{ notice }}</div>
@@ -116,6 +144,9 @@
         <button class="small-btn" :disabled="batchLoading" @click="batchArchive(archivedScope !== 'true')">
           {{ archivedScope === 'true' ? '批量恢复' : '批量归档' }}
         </button>
+        <button class="small-btn" :disabled="batchLoading" @click="batchAddTag">批量加标签</button>
+        <button class="small-btn" :disabled="batchLoading" @click="batchSetUrgent(true)">批量加急</button>
+        <button class="small-btn" :disabled="batchLoading" @click="batchSetUrgent(false)">取消加急</button>
         <button class="small-btn" :disabled="batchLoading" @click="clearSelection">清空选择</button>
       </template>
     </div>
@@ -158,7 +189,13 @@
                   @change="toggleSelect(o.id)"
                 />
               </td>
-              <td data-label="订单号">#{{ o.id }}</td>
+              <td data-label="订单号">
+                #{{ o.id }}
+                <span v-if="o.urgent" class="urgent-tag">加急</span>
+                <div v-if="o.tags && o.tags.length" class="tag-list">
+                  <span v-for="t in o.tags" :key="t" class="order-tag">{{ t }}</span>
+                </div>
+              </td>
               <td data-label="桌号">{{ o.tableNo }}</td>
               <td data-label="下单时间">{{ formatTime(o.createdAt) }}</td>
               <td data-label="人数">{{ o.diners }}</td>
@@ -220,6 +257,10 @@
                   <div class="detail-actions">
                     <button class="small-btn primary-btn" @click="openReceipt(o.id)">查看小票</button>
                     <button v-if="canRefund(o)" class="small-btn danger-btn" @click="openRefund(o)">退款</button>
+                    <button class="small-btn" @click="editTags(o)">编辑标签</button>
+                    <button class="small-btn" :class="{ 'alert-on': o.urgent }" @click="toggleUrgent(o)">
+                      {{ o.urgent ? '取消加急' : '设为加急' }}
+                    </button>
                     <button v-if="o.archived" class="small-btn" :disabled="batchLoading" @click="unarchiveOrder(o)">恢复归档</button>
                   </div>
                 </div>
@@ -385,6 +426,80 @@
         </div>
       </div>
     </div>
+
+    <div v-if="reportOpen" class="receipt-overlay" @click.self="reportOpen = false">
+      <div class="receipt-card report-card">
+        <div class="receipt-head">
+          <h2>销售报表</h2>
+          <button class="close-btn" @click="reportOpen = false">×</button>
+        </div>
+        <div v-if="reportLoading" class="empty">加载中...</div>
+        <template v-else-if="report">
+          <div class="report-summary">
+            <span>订单数：<b>{{ report.totalOrders }}</b></span>
+            <span>订单金额：<b>¥ {{ report.totalAmount }}</b></span>
+          </div>
+          <div class="report-section-title">菜品销量 TOP</div>
+          <div v-if="report.dishRanking.length" class="report-list">
+            <div class="report-row report-head-row">
+              <span>菜品</span><span>数量</span><span>金额</span>
+            </div>
+            <div v-for="row in report.dishRanking" :key="row.dishName" class="report-row">
+              <span>{{ row.dishName }}</span><span>{{ row.quantity }}</span><span>¥ {{ row.amount }}</span>
+            </div>
+          </div>
+          <div v-else class="muted">暂无菜品数据</div>
+          <div class="report-section-title">下单时段分布</div>
+          <div v-if="activeHourly.length" class="report-list">
+            <div class="report-row report-head-row">
+              <span>时段</span><span>订单数</span><span>金额</span>
+            </div>
+            <div v-for="row in activeHourly" :key="row.hour" class="report-row">
+              <span>{{ String(row.hour).padStart(2, '0') }}:00 - {{ String(row.hour).padStart(2, '0') }}:59</span>
+              <span>{{ row.orders }}</span><span>¥ {{ row.amount }}</span>
+            </div>
+          </div>
+          <div v-else class="muted">暂无时段数据</div>
+        </template>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="reportOpen = false">关闭</button>
+          <button class="small-btn primary-btn" :disabled="reportLoading || !report" @click="exportReport">导出报表 CSV</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="reconcileOpen" class="receipt-overlay" @click.self="reconcileOpen = false">
+      <div class="receipt-card report-card">
+        <div class="receipt-head">
+          <h2>支付对账</h2>
+          <button class="close-btn" @click="reconcileOpen = false">×</button>
+        </div>
+        <div v-if="reconcileLoading" class="empty">加载中...</div>
+        <template v-else-if="reconciliation">
+          <div v-if="reconciliation.rows.length" class="report-list">
+            <div class="report-row report-row-4 report-head-row">
+              <span>支付方式</span><span>已支付单数</span><span>已收金额</span><span>退款 / 净收入</span>
+            </div>
+            <div v-for="row in reconciliation.rows" :key="row.paymentMethod" class="report-row report-row-4">
+              <span>{{ payMethodLabel(row.paymentMethod) }}</span>
+              <span>{{ row.paidOrders }}</span>
+              <span>¥ {{ row.paidAmount }}</span>
+              <span>¥ {{ row.refundedAmount }} / ¥ {{ row.netAmount }}</span>
+            </div>
+          </div>
+          <div v-else class="muted">当前筛选下没有已支付订单</div>
+          <div class="report-summary report-totals">
+            <span>已收合计：<b>¥ {{ reconciliation.totalPaid }}</b></span>
+            <span>退款合计：<b>¥ {{ reconciliation.totalRefunded }}</b></span>
+            <span>净收入：<b>¥ {{ reconciliation.totalNet }}</b></span>
+          </div>
+        </template>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="reconcileOpen = false">关闭</button>
+          <button class="small-btn primary-btn" :disabled="reconcileLoading || !reconciliation" @click="exportReconciliation">导出对账 CSV</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -446,6 +561,21 @@ const desktopEnabled = ref(false)
 const ALERT_STORAGE_KEY = 'haomei_admin_alerts'
 const knownOrderIds = new Set()
 let alertsInitialized = false
+const showAdvanced = ref(false)
+const paymentMethod = ref('')
+const minAmount = ref('')
+const maxAmount = ref('')
+const minDiners = ref('')
+const maxDiners = ref('')
+const tagFilter = ref('')
+const urgentOnly = ref(false)
+const tagOptions = ref([])
+const reportOpen = ref(false)
+const reportLoading = ref(false)
+const report = ref(null)
+const reconcileOpen = ref(false)
+const reconcileLoading = ref(false)
+const reconciliation = ref(null)
 
 const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
 const allowedSizes = [10, 20, 50]
@@ -585,6 +715,13 @@ function filterParams() {
   if (from.value) params.from = from.value
   if (to.value) params.to = to.value
   params.archived = archivedScope.value
+  if (paymentMethod.value) params.paymentMethod = paymentMethod.value
+  if (minAmount.value !== '' && minAmount.value !== null) params.minAmount = minAmount.value
+  if (maxAmount.value !== '' && maxAmount.value !== null) params.maxAmount = maxAmount.value
+  if (minDiners.value !== '' && minDiners.value !== null) params.minDiners = minDiners.value
+  if (maxDiners.value !== '' && maxDiners.value !== null) params.maxDiners = maxDiners.value
+  if (tagFilter.value) params.tag = tagFilter.value
+  if (urgentOnly.value) params.urgent = true
   return params
 }
 
@@ -596,6 +733,13 @@ function syncQuery() {
   if (from.value) query.from = from.value
   if (to.value) query.to = to.value
   if (archivedScope.value !== 'false') query.archived = archivedScope.value
+  if (paymentMethod.value) query.paymentMethod = paymentMethod.value
+  if (minAmount.value !== '' && minAmount.value !== null) query.minAmount = String(minAmount.value)
+  if (maxAmount.value !== '' && maxAmount.value !== null) query.maxAmount = String(maxAmount.value)
+  if (minDiners.value !== '' && minDiners.value !== null) query.minDiners = String(minDiners.value)
+  if (maxDiners.value !== '' && maxDiners.value !== null) query.maxDiners = String(maxDiners.value)
+  if (tagFilter.value) query.tag = tagFilter.value
+  if (urgentOnly.value) query.urgent = 'true'
   if (sort.value !== 'createdAt,desc') query.sort = sort.value
   if (size.value !== 20) query.size = String(size.value)
   if (page.value > 0) query.page = String(page.value)
@@ -615,6 +759,13 @@ function restoreStoredFilters() {
     if (validDate(saved.from)) from.value = saved.from
     if (validDate(saved.to)) to.value = saved.to
     if (['false', 'true', 'all'].includes(saved.archived)) archivedScope.value = saved.archived
+    if (['WECHAT', 'ALIPAY', 'CASH'].includes(saved.paymentMethod)) paymentMethod.value = saved.paymentMethod
+    if (typeof saved.minAmount === 'string' || typeof saved.minAmount === 'number') minAmount.value = String(saved.minAmount)
+    if (typeof saved.maxAmount === 'string' || typeof saved.maxAmount === 'number') maxAmount.value = String(saved.maxAmount)
+    if (typeof saved.minDiners === 'string' || typeof saved.minDiners === 'number') minDiners.value = String(saved.minDiners)
+    if (typeof saved.maxDiners === 'string' || typeof saved.maxDiners === 'number') maxDiners.value = String(saved.maxDiners)
+    if (typeof saved.tag === 'string') tagFilter.value = saved.tag
+    urgentOnly.value = Boolean(saved.urgent)
     if (allowedSorts.includes(saved.sort)) sort.value = saved.sort
     const savedSize = Number(saved.size)
     if (allowedSizes.includes(savedSize)) size.value = savedSize
@@ -632,6 +783,13 @@ function saveStoredFilters() {
       from: from.value,
       to: to.value,
       archived: archivedScope.value,
+      paymentMethod: paymentMethod.value,
+      minAmount: minAmount.value,
+      maxAmount: maxAmount.value,
+      minDiners: minDiners.value,
+      maxDiners: maxDiners.value,
+      tag: tagFilter.value,
+      urgent: urgentOnly.value,
       sort: sort.value,
       size: size.value
     }))
@@ -642,7 +800,8 @@ function saveStoredFilters() {
 
 function initFromQuery() {
   const q = route.query
-  const hasQuery = ['status', 'paymentStatus', 'keyword', 'from', 'to', 'sort', 'size', 'page', 'archived']
+  const hasQuery = ['status', 'paymentStatus', 'keyword', 'from', 'to', 'sort', 'size', 'page', 'archived',
+    'paymentMethod', 'minAmount', 'maxAmount', 'minDiners', 'maxDiners', 'tag', 'urgent']
     .some((key) => typeof q[key] === 'string')
   if (!hasQuery) {
     restoreStoredFilters()
@@ -654,6 +813,13 @@ function initFromQuery() {
   from.value = typeof q.from === 'string' ? q.from : ''
   to.value = typeof q.to === 'string' ? q.to : ''
   archivedScope.value = ['false', 'true', 'all'].includes(q.archived) ? q.archived : 'false'
+  paymentMethod.value = ['WECHAT', 'ALIPAY', 'CASH'].includes(q.paymentMethod) ? q.paymentMethod : ''
+  minAmount.value = typeof q.minAmount === 'string' ? q.minAmount : ''
+  maxAmount.value = typeof q.maxAmount === 'string' ? q.maxAmount : ''
+  minDiners.value = typeof q.minDiners === 'string' ? q.minDiners : ''
+  maxDiners.value = typeof q.maxDiners === 'string' ? q.maxDiners : ''
+  tagFilter.value = typeof q.tag === 'string' ? q.tag : ''
+  urgentOnly.value = q.urgent === 'true'
   if (typeof q.sort === 'string' && allowedSorts.includes(q.sort)) sort.value = q.sort
   const sizeNum = Number(q.size)
   if (allowedSizes.includes(sizeNum)) size.value = sizeNum
@@ -890,6 +1056,22 @@ function resetFilters() {
   from.value = ''
   to.value = ''
   archivedScope.value = 'false'
+  clearAdvancedFilterValues()
+  applyFilters()
+}
+
+function clearAdvancedFilterValues() {
+  paymentMethod.value = ''
+  minAmount.value = ''
+  maxAmount.value = ''
+  minDiners.value = ''
+  maxDiners.value = ''
+  tagFilter.value = ''
+  urgentOnly.value = false
+}
+
+function clearAdvancedFilters() {
+  clearAdvancedFilterValues()
   applyFilters()
 }
 
@@ -1298,6 +1480,174 @@ function notifyNewOrders(fresh) {
   }
 }
 
+function normalizeTagsInput(value) {
+  return [...new Set(String(value || '').split(/[,，]/).map((t) => t.trim()).filter(Boolean))].slice(0, 10)
+}
+
+async function saveTags(order, tags, urgent) {
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.patch(`/api/admin/orders/${order.id}/tags`, { tags, urgent })
+    notice.value = `订单 #${order.id} 标签已更新`
+    await fetchOrders()
+    await fetchTagOptions()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '更新标签失败'
+  }
+}
+
+async function editTags(order) {
+  const input = window.prompt('输入标签，用逗号分隔（最多 10 个）', (order.tags || []).join(','))
+  if (input === null) return
+  await saveTags(order, normalizeTagsInput(input), undefined)
+}
+
+async function toggleUrgent(order) {
+  await saveTags(order, order.tags || [], !order.urgent)
+}
+
+async function fetchTagOptions() {
+  try {
+    const { data } = await api.get('/api/admin/orders/tags')
+    tagOptions.value = Array.isArray(data) ? data : []
+  } catch (e) {
+    tagOptions.value = []
+  }
+}
+
+async function batchTagsRequest(payload) {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  batchLoading.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const { data } = await api.post('/api/admin/orders/tags/batch', { ids, ...payload })
+    notice.value = `已更新 ${Number(data?.updated || 0)} 笔订单`
+    clearSelection()
+    await fetchOrders()
+    await fetchTagOptions()
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '批量更新标签失败'
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function batchAddTag() {
+  const input = window.prompt('输入要追加到所选订单的标签（最多 20 字）')
+  if (input === null) return
+  const tag = normalizeTagsInput(input)[0]
+  if (!tag) {
+    error.value = '标签不能为空'
+    return
+  }
+  await batchTagsRequest({ addTag: tag })
+}
+
+async function batchSetUrgent(urgent) {
+  await batchTagsRequest({ urgent })
+}
+
+const activeHourly = computed(() => (report.value?.hourly || []).filter((row) => row.orders > 0))
+
+async function openReport() {
+  reportOpen.value = true
+  reportLoading.value = true
+  report.value = null
+  error.value = ''
+  try {
+    const { data } = await api.get('/api/admin/orders/report', { params: filterParams() })
+    report.value = data
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载销售报表失败'
+    reportOpen.value = false
+  } finally {
+    reportLoading.value = false
+  }
+}
+
+async function openReconciliation() {
+  reconcileOpen.value = true
+  reconcileLoading.value = true
+  reconciliation.value = null
+  error.value = ''
+  try {
+    const { data } = await api.get('/api/admin/orders/reconciliation', { params: filterParams() })
+    reconciliation.value = data
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载对账数据失败'
+    reconcileOpen.value = false
+  } finally {
+    reconcileLoading.value = false
+  }
+}
+
+function csvCell(value) {
+  const text = String(value ?? '')
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+}
+
+function downloadCsv(filename, rows) {
+  const content = rows.map((row) => row.map(csvCell).join(',')).join('\n')
+  const blob = new Blob(['\uFEFF' + content], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function todaySuffix() {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function exportReport() {
+  if (!report.value) return
+  const rows = [['类型', '名称', '数量/订单数', '金额(元)']]
+  for (const row of report.value.dishRanking) {
+    rows.push(['菜品', row.dishName, row.quantity, row.amount])
+  }
+  for (const row of activeHourly.value) {
+    rows.push(['时段', `${String(row.hour).padStart(2, '0')}:00`, row.orders, row.amount])
+  }
+  downloadCsv(`order-report-${todaySuffix()}.csv`, rows)
+}
+
+function exportReconciliation() {
+  if (!reconciliation.value) return
+  const rows = [['支付方式', '已支付单数', '已收金额(元)', '退款金额(元)', '净收入(元)']]
+  for (const row of reconciliation.value.rows) {
+    rows.push([
+      payMethodLabel(row.paymentMethod),
+      row.paidOrders,
+      row.paidAmount,
+      row.refundedAmount,
+      row.netAmount
+    ])
+  }
+  rows.push(['合计', '', reconciliation.value.totalPaid, reconciliation.value.totalRefunded, reconciliation.value.totalNet])
+  downloadCsv(`order-reconciliation-${todaySuffix()}.csv`, rows)
+}
+
 async function openReceipt(orderId) {
   receiptOpen.value = true
   receiptLoading.value = true
@@ -1368,7 +1718,12 @@ onMounted(() => {
   loadAlertPrefs()
   store.connectRealtime('admin')
   initFromQuery()
+  showAdvanced.value = Boolean(
+    paymentMethod.value || minAmount.value !== '' || maxAmount.value !== ''
+    || minDiners.value !== '' || maxDiners.value !== '' || tagFilter.value || urgentOnly.value
+  )
   fetchStoreSettings()
+  fetchTagOptions()
   fetchOrders()
 })
 
@@ -1776,6 +2131,110 @@ tbody tr:hover {
   border-color: #86efac;
   background: #ecfdf5;
   color: #047857;
+}
+
+.advanced-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.range-input {
+  width: 100px;
+  cursor: text;
+}
+
+.urgent-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.urgent-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.order-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 11px;
+}
+
+.report-card {
+  max-width: 520px;
+}
+
+.report-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f9fafb;
+  font-size: 13px;
+  color: #374151;
+}
+
+.report-totals {
+  margin-top: 10px;
+}
+
+.report-section-title {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.report-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.report-row {
+  display: grid;
+  grid-template-columns: 1.6fr 0.8fr 0.9fr;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 12px;
+  color: #374151;
+}
+
+.report-row-4 {
+  grid-template-columns: 1.1fr 0.9fr 1fr 1.6fr;
+}
+
+.report-head-row {
+  color: #6b7280;
+  font-weight: 600;
 }
 
 .refund-hint {
