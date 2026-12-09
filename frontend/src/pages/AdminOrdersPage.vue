@@ -65,6 +65,18 @@
     <div v-if="error" class="error">{{ error }}</div>
     <div v-if="notice" class="notice">{{ notice }}</div>
 
+    <div class="status-tabs">
+      <button
+        v-for="tab in statusTabs"
+        :key="tab.value || 'ALL'"
+        class="status-tab"
+        :class="{ active: status === tab.value }"
+        @click="selectStatus(tab.value)"
+      >
+        {{ tab.label }}<span class="tab-count">{{ tab.count }}</span>
+      </button>
+    </div>
+
     <div class="batch-bar" :class="{ empty: !selectedIds.length }">
       <span>已选 <b>{{ selectedIds.length }}</b> 笔未完成订单</span>
       <button class="small-btn" :disabled="batchLoading || loading" @click="selectAllFiltered">全选筛选结果</button>
@@ -168,6 +180,8 @@
                     <span>支付状态：{{ paymentLabel(o.paymentStatus) }}</span>
                     <span>已支付：{{ o.paid ? '是' : '否' }}</span>
                     <span v-if="o.paymentAttemptId">支付单号：{{ o.paymentAttemptId }}</span>
+                    <span v-if="o.handledBy">操作人：{{ o.handledBy }}</span>
+                    <span v-if="o.cancelReason">取消原因：{{ o.cancelReason }}</span>
                   </div>
                   <div class="detail-actions">
                     <button class="small-btn primary-btn" @click="openReceipt(o.id)">查看小票</button>
@@ -231,8 +245,10 @@
             <span>支付方式：{{ payMethodLabel(receipt.paymentMethod) }}</span>
             <span>支付状态：{{ paymentLabel(receipt.paymentStatus) }}</span>
             <span>订单状态：{{ statusLabel(receipt.status) }}</span>
+            <span v-if="receipt.handledBy">操作人：{{ receipt.handledBy }}</span>
           </div>
           <div v-if="receipt.remark" class="muted">备注：{{ receipt.remark }}</div>
+          <div v-if="receipt.cancelReason" class="muted">取消原因：{{ receipt.cancelReason }}</div>
         </div>
         <div class="receipt-actions">
           <button class="small-btn" @click="closeReceipt">关闭</button>
@@ -270,6 +286,7 @@ const error = ref('')
 const notice = ref('')
 const expanded = ref({})
 const summary = ref(null)
+const statusCounts = ref({})
 const selectedIds = ref([])
 const batchLoading = ref(false)
 const receiptOpen = ref(false)
@@ -346,6 +363,11 @@ const allSelected = computed(
     selectableOrders.value.length > 0 &&
     selectableOrders.value.every((o) => selectedIds.value.includes(o.id))
 )
+
+const statusTabs = computed(() => [
+  { value: '', label: '全部' },
+  ...statusValues.map((value) => ({ value, label: statusLabels[value] }))
+].map((tab) => ({ ...tab, count: statusCounts.value[tab.value || 'ALL'] ?? 0 })))
 
 const activeRange = computed(() => {
   if (!from.value || !to.value) return ''
@@ -492,6 +514,7 @@ async function fetchOrders() {
     total.value = data?.total || 0
     totalPages.value = data?.totalPages || 0
     fetchOrderSummary()
+    fetchStatusCounts()
   } catch (e) {
     if (e?.response?.status === 401) {
       router.replace('/admin')
@@ -512,13 +535,39 @@ async function fetchOrderSummary() {
   }
 }
 
+async function fetchStatusCounts() {
+  const params = { ...filterParams() }
+  delete params.status
+  try {
+    const { data } = await api.get('/api/admin/orders/status-counts', { params })
+    statusCounts.value = data || {}
+  } catch (e) {
+    statusCounts.value = {}
+  }
+}
+
+function selectStatus(value) {
+  if (status.value === value) return
+  status.value = value
+  applyFilters()
+}
+
 async function updateStatus(order, nextStatus) {
   const action = nextStatus === 'COMPLETED' ? '完成' : nextStatus === 'COOKING' ? '开始制作' : '取消'
-  if (!window.confirm(`确认${action}订单 #${order.id}？`)) return
+  let cancelReason = null
+  if (nextStatus === 'CANCELLED') {
+    const input = window.prompt(`请输入取消订单 #${order.id} 的原因（可选）`)
+    if (input === null) return
+    cancelReason = input.trim()
+  } else if (!window.confirm(`确认${action}订单 #${order.id}？`)) {
+    return
+  }
   actingId.value = order.id
   error.value = ''
   try {
-    await api.patch(`/api/admin/orders/${order.id}/status`, { status: nextStatus })
+    const payload = { status: nextStatus }
+    if (cancelReason) payload.cancelReason = cancelReason
+    await api.patch(`/api/admin/orders/${order.id}/status`, payload)
     selectedIds.value = selectedIds.value.filter((id) => id !== order.id)
     await fetchOrders()
   } catch (e) {
@@ -593,7 +642,9 @@ function buildReceiptsHtml(receipts) {
         <div class="total">合计：¥ ${escapeHtml(order.amount)}</div>
         <div class="meta">支付方式：${payMethodLabel(order.paymentMethod)}　支付状态：${paymentLabel(order.paymentStatus)}</div>
         <div class="meta">订单状态：${statusLabel(order.status)}</div>
+        ${order.handledBy ? `<div class="meta">操作人：${escapeHtml(order.handledBy)}</div>` : ''}
         ${order.remark ? `<div class="meta">备注：${escapeHtml(order.remark)}</div>` : ''}
+        ${order.cancelReason ? `<div class="meta">取消原因：${escapeHtml(order.cancelReason)}</div>` : ''}
       </section>`
   }).join('')
 
@@ -753,7 +804,14 @@ async function batchUpdate(nextStatus) {
   const ids = [...selectedIds.value]
   if (!ids.length) return
   const action = nextStatus === 'COMPLETED' ? '完成' : nextStatus === 'COOKING' ? '开始制作' : '取消'
-  if (!window.confirm(`确认批量${action} ${ids.length} 笔订单？`)) return
+  let cancelReason = null
+  if (nextStatus === 'CANCELLED') {
+    const input = window.prompt(`请输入批量取消 ${ids.length} 笔订单的原因（可选）`)
+    if (input === null) return
+    cancelReason = input.trim()
+  } else if (!window.confirm(`确认批量${action} ${ids.length} 笔订单？`)) {
+    return
+  }
 
   batchLoading.value = true
   error.value = ''
@@ -762,7 +820,9 @@ async function batchUpdate(nextStatus) {
   const failed = []
   for (const id of ids) {
     try {
-      await api.patch(`/api/admin/orders/${id}/status`, { status: nextStatus })
+      const payload = { status: nextStatus }
+      if (cancelReason) payload.cancelReason = cancelReason
+      await api.patch(`/api/admin/orders/${id}/status`, payload)
       success += 1
     } catch (e) {
       if (e?.response?.status === 401) {
@@ -970,6 +1030,47 @@ button:disabled {
   border-color: #a5b4fc;
   background: #eef2ff;
   color: #4338ca;
+}
+
+.status-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.status-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b5563;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.status-tab.active {
+  border-color: #4338ca;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.tab-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #6b7280;
+  font-size: 11px;
+  text-align: center;
+}
+
+.status-tab.active .tab-count {
+  background: #c7d2fe;
+  color: #3730a3;
 }
 
 .batch-bar {

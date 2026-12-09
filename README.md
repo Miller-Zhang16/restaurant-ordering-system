@@ -21,12 +21,13 @@
 - 桌台总览：空闲 / 用餐中、桌台二维码与重置 token
 - 今日经营看板：营业额、已支付订单、总订单、客单价，近 7 天经营趋势
 - 订单历史：
-  - 按状态、支付状态、关键词（订单号 / 桌号 / 顾客姓名）、日期范围、排序组合筛选
+  - 按状态、支付状态、关键词（订单号 / 桌号 / 顾客姓名 / 菜品名）、日期范围、排序组合筛选
+  - 状态快捷标签与各状态订单数，一键切换筛选
   - 今天 / 近 7 天 / 近 30 天快捷筛选，筛选与分页状态同步到 URL，并记住最近一次筛选
-
   - 筛选汇总（营业额、已支付单数、总单数、客单价）
   - 表头点击排序、首页 / 末页 / 页码跳转、每页条数切换
-  - 单笔与批量「开始制作 / 完成 / 取消」，逐笔容错并汇总结果
+  - 单笔与批量「开始制作 / 完成 / 取消」，取消可填写原因，逐笔容错并汇总结果
+  - 记录订单处理人，详情、小票与导出均可追溯
   - 支持「全选当前筛选结果」跨页批量处理未完成订单
   - 订单详情：菜品小计、合计、顾客备注、支付信息，以及下单 / 支付完成 / 完成时间线
   - 小票查看、单张打印与勾选订单批量打印
@@ -177,6 +178,7 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `GET /api/admin/dishes`、`POST /api/admin/dishes/{id}/image` 菜品与图片
 - `GET /api/admin/orders` 订单分页查询（`status`、`paymentStatus`、`keyword`、`from`、`to`、`sort`、`page`、`size`）
 - `GET /api/admin/orders/summary` 筛选汇总
+- `GET /api/admin/orders/status-counts` 各状态订单数
 - `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单）
 - `GET /api/admin/orders/actionable-ids` 当前筛选下可批量操作的订单 ID
 - `GET /api/admin/orders/{id}/receipt` 管理员查看小票
