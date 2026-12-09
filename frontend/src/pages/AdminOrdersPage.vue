@@ -9,6 +9,14 @@
         </p>
       </div>
       <div class="actions">
+        <div class="view-group">
+          <select v-model="activeView" class="view-select" @change="applyView(activeView)">
+            <option value="">筛选视图</option>
+            <option v-for="view in views" :key="view.name" :value="view.name">{{ view.name }}</option>
+          </select>
+          <button class="small-btn" @click="saveCurrentView">保存视图</button>
+          <button class="small-btn" :disabled="!activeView" @click="deleteCurrentView">删除视图</button>
+        </div>
         <select v-model="status" class="status-select" @change="applyFilters">
           <option value="">全部状态</option>
           <option value="WAIT_PAY">待支付</option>
@@ -60,7 +68,7 @@
         <button @click="applyFilters" :disabled="loading">查询</button>
         <button @click="resetFilters" :disabled="loading">重置</button>
         <button @click="fetchOrders" :disabled="loading">刷新</button>
-        <button class="export-btn" @click="exportCsv()" :disabled="exporting || loading">
+        <button class="export-btn" @click="openExport()" :disabled="exporting || loading">
           {{ exporting ? '导出中...' : '导出 CSV' }}
         </button>
         <button class="small-btn" :class="{ 'alert-on': showAdvanced }" @click="showAdvanced = !showAdvanced">高级筛选</button>
@@ -138,7 +146,7 @@
             {{ printLoading ? '生成中...' : '批量打印小票' }}
           </button>
         </template>
-        <button class="small-btn" :disabled="batchLoading || exporting" @click="exportCsv(selectedIds)">
+        <button class="small-btn" :disabled="batchLoading || exporting" @click="openExport(selectedIds)">
           {{ exporting ? '导出中...' : '导出选中' }}
         </button>
         <button class="small-btn" :disabled="batchLoading" @click="batchArchive(archivedScope !== 'true')">
@@ -242,7 +250,10 @@
                     <span class="item-calc">{{ item.quantity }} × ¥ {{ item.unitPrice }} = ¥ {{ item.totalPrice }}</span>
                   </div>
                   <div class="detail-total">合计：¥ {{ o.amount }}，共 {{ itemCount(o) }} 件</div>
-                  <div v-if="o.customerName" class="muted">顾客：{{ o.customerName }}</div>
+                  <div v-if="o.customerName" class="muted">
+                    顾客：{{ o.customerName }}
+                    <button class="small-btn inline-btn" @click="openProfile(o.customerName)">消费档案</button>
+                  </div>
                   <div v-if="o.remark" class="muted">备注：{{ o.remark }}</div>
                   <div class="pay-meta">
                     <span>支付方式：{{ payMethodLabel(o.paymentMethod) }}</span>
@@ -262,6 +273,21 @@
                       {{ o.urgent ? '取消加急' : '设为加急' }}
                     </button>
                     <button v-if="o.archived" class="small-btn" :disabled="batchLoading" @click="unarchiveOrder(o)">恢复归档</button>
+                    <button class="small-btn" @click="toggleAudit(o.id)">
+                      {{ auditOpen[o.id] ? '收起日志' : '操作日志' }}
+                    </button>
+                  </div>
+                  <div v-if="auditOpen[o.id]" class="audit-panel">
+                    <div v-if="auditLoading[o.id]" class="muted">加载中...</div>
+                    <div v-else-if="(auditLogs[o.id] || []).length" class="audit-list">
+                      <div v-for="log in auditLogs[o.id]" :key="log.id" class="audit-row">
+                        <span class="audit-time">{{ formatTime(log.createdAt) }}</span>
+                        <span class="audit-action">{{ log.actionLabel }}</span>
+                        <span class="audit-detail">{{ log.detail || '--' }}</span>
+                        <span class="muted">{{ log.operator || '--' }}</span>
+                      </div>
+                    </div>
+                    <div v-else class="muted">暂无操作日志</div>
                   </div>
                 </div>
               </td>
@@ -500,6 +526,68 @@
         </div>
       </div>
     </div>
+
+    <div v-if="exportOpen" class="receipt-overlay" @click.self="exportOpen = false">
+      <div class="receipt-card">
+        <div class="receipt-head">
+          <h2>导出订单 CSV</h2>
+          <button class="close-btn" @click="exportOpen = false">×</button>
+        </div>
+        <div class="export-hint muted">
+          导出范围：{{ exportTargetIds ? `所选 ${exportTargetIds.length} 笔订单` : '当前筛选结果' }}
+        </div>
+        <div class="export-fields">
+          <label v-for="col in exportColumnOptions" :key="col.key" class="export-check">
+            <input v-model="exportFields" type="checkbox" :value="col.key" />
+            {{ col.label }}
+          </label>
+        </div>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="selectAllExportFields">全选</button>
+          <button class="small-btn" @click="clearExportFields">清空</button>
+          <button class="small-btn" @click="exportOpen = false">取消</button>
+          <button class="small-btn primary-btn" :disabled="exporting" @click="submitExport">
+            {{ exporting ? '导出中...' : '开始导出' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="profileOpen" class="receipt-overlay" @click.self="profileOpen = false">
+      <div class="receipt-card profile-card">
+        <div class="receipt-head">
+          <h2>顾客消费档案 · {{ profileName }}</h2>
+          <button class="close-btn" @click="profileOpen = false">×</button>
+        </div>
+        <div v-if="profileLoading" class="empty">加载中...</div>
+        <template v-else-if="profile">
+          <div class="profile-summary">
+            <span>订单数：<b>{{ profile.orderCount }}</b></span>
+            <span>已支付：<b>{{ profile.paidOrderCount }}</b></span>
+            <span>消费总额：<b>¥ {{ profile.totalAmount }}</b></span>
+            <span>客单价：<b>¥ {{ profile.averageOrderValue }}</b></span>
+            <span>退款合计：<b>¥ {{ profile.refundedAmount }}</b></span>
+          </div>
+          <div class="report-summary">
+            <span>首次下单：{{ formatTime(profile.firstOrderAt) }}</span>
+            <span>最近下单：{{ formatTime(profile.lastOrderAt) }}</span>
+          </div>
+          <div class="report-section-title">常点菜品 TOP</div>
+          <div v-if="profile.topDishes.length" class="report-list">
+            <div class="report-row report-head-row">
+              <span>菜品</span><span>数量</span><span>金额</span>
+            </div>
+            <div v-for="row in profile.topDishes" :key="row.dishName" class="report-row">
+              <span>{{ row.dishName }}</span><span>{{ row.quantity }}</span><span>¥ {{ row.amount }}</span>
+            </div>
+          </div>
+          <div v-else class="muted">暂无菜品数据</div>
+        </template>
+        <div class="receipt-actions">
+          <button class="small-btn" @click="profileOpen = false">关闭</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -576,6 +664,39 @@ const report = ref(null)
 const reconcileOpen = ref(false)
 const reconcileLoading = ref(false)
 const reconciliation = ref(null)
+const VIEW_STORAGE_KEY = 'haomei_admin_order_views'
+const views = ref([])
+const activeView = ref('')
+const exportOpen = ref(false)
+const exportTargetIds = ref(null)
+const exportFields = ref([])
+const auditOpen = ref({})
+const auditLogs = ref({})
+const auditLoading = ref({})
+const profileOpen = ref(false)
+const profileLoading = ref(false)
+const profileName = ref('')
+const profile = ref(null)
+
+const exportColumnOptions = [
+  { key: 'id', label: '订单号' },
+  { key: 'tableNo', label: '桌号' },
+  { key: 'createdAt', label: '下单时间' },
+  { key: 'diners', label: '人数' },
+  { key: 'amount', label: '金额(元)' },
+  { key: 'paymentStatus', label: '支付状态' },
+  { key: 'status', label: '订单状态' },
+  { key: 'paymentMethod', label: '支付方式' },
+  { key: 'customerName', label: '顾客姓名' },
+  { key: 'remark', label: '备注' },
+  { key: 'cancelReason', label: '取消原因' },
+  { key: 'handledBy', label: '操作人' },
+  { key: 'refundedAmount', label: '退款金额(元)' },
+  { key: 'tags', label: '标签' },
+  { key: 'urgent', label: '加急' },
+  { key: 'paidAt', label: '支付时间' },
+  { key: 'completedAt', label: '完成时间' }
+]
 
 const allowedSorts = ['createdAt,desc', 'createdAt,asc', 'amount,desc', 'amount,asc']
 const allowedSizes = [10, 20, 50]
@@ -774,28 +895,106 @@ function restoreStoredFilters() {
   }
 }
 
+function filtersSnapshot() {
+  return {
+    status: status.value,
+    paymentStatus: paymentStatus.value,
+    keyword: keyword.value,
+    from: from.value,
+    to: to.value,
+    archived: archivedScope.value,
+    paymentMethod: paymentMethod.value,
+    minAmount: minAmount.value,
+    maxAmount: maxAmount.value,
+    minDiners: minDiners.value,
+    maxDiners: maxDiners.value,
+    tag: tagFilter.value,
+    urgent: urgentOnly.value,
+    sort: sort.value,
+    size: size.value
+  }
+}
+
 function saveStoredFilters() {
   try {
-    localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({
-      status: status.value,
-      paymentStatus: paymentStatus.value,
-      keyword: keyword.value,
-      from: from.value,
-      to: to.value,
-      archived: archivedScope.value,
-      paymentMethod: paymentMethod.value,
-      minAmount: minAmount.value,
-      maxAmount: maxAmount.value,
-      minDiners: minDiners.value,
-      maxDiners: maxDiners.value,
-      tag: tagFilter.value,
-      urgent: urgentOnly.value,
-      sort: sort.value,
-      size: size.value
-    }))
+    localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(filtersSnapshot()))
   } catch (e) {
     // 隐私模式等场景写入失败时忽略
   }
+}
+
+function loadViews() {
+  try {
+    const raw = localStorage.getItem(VIEW_STORAGE_KEY)
+    const saved = raw ? JSON.parse(raw) : []
+    views.value = Array.isArray(saved)
+      ? saved.filter((view) => view && typeof view.name === 'string' && view.filters)
+      : []
+  } catch (e) {
+    views.value = []
+  }
+}
+
+function persistViews() {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(views.value))
+  } catch (e) {
+    // 隐私模式等场景写入失败时忽略
+  }
+}
+
+function saveCurrentView() {
+  const input = window.prompt('为当前筛选条件命名（最多 20 字）')
+  if (input === null) return
+  const name = input.trim().slice(0, 20)
+  if (!name) {
+    error.value = '视图名称不能为空'
+    return
+  }
+  const view = { name, filters: filtersSnapshot() }
+  const index = views.value.findIndex((item) => item.name === name)
+  if (index >= 0) views.value.splice(index, 1, view)
+  else views.value.push(view)
+  persistViews()
+  activeView.value = name
+  notice.value = `筛选视图「${name}」已保存`
+}
+
+function applyView(name) {
+  activeView.value = name
+  const view = views.value.find((item) => item.name === name)
+  if (!view) return
+  const saved = view.filters || {}
+  status.value = statusValues.includes(saved.status) ? saved.status : ''
+  paymentStatus.value = paymentStatusValues.includes(saved.paymentStatus) ? saved.paymentStatus : ''
+  keyword.value = typeof saved.keyword === 'string' ? saved.keyword : ''
+  from.value = validDate(saved.from) ? saved.from : ''
+  to.value = validDate(saved.to) ? saved.to : ''
+  archivedScope.value = ['false', 'true', 'all'].includes(saved.archived) ? saved.archived : 'false'
+  paymentMethod.value = ['WECHAT', 'ALIPAY', 'CASH'].includes(saved.paymentMethod) ? saved.paymentMethod : ''
+  minAmount.value = typeof saved.minAmount === 'string' ? saved.minAmount : ''
+  maxAmount.value = typeof saved.maxAmount === 'string' ? saved.maxAmount : ''
+  minDiners.value = typeof saved.minDiners === 'string' ? saved.minDiners : ''
+  maxDiners.value = typeof saved.maxDiners === 'string' ? saved.maxDiners : ''
+  tagFilter.value = typeof saved.tag === 'string' ? saved.tag : ''
+  urgentOnly.value = Boolean(saved.urgent)
+  sort.value = allowedSorts.includes(saved.sort) ? saved.sort : 'createdAt,desc'
+  const savedSize = Number(saved.size)
+  size.value = allowedSizes.includes(savedSize) ? savedSize : 20
+  showAdvanced.value = Boolean(
+    paymentMethod.value || minAmount.value !== '' || maxAmount.value !== ''
+    || minDiners.value !== '' || maxDiners.value !== '' || tagFilter.value || urgentOnly.value
+  )
+  applyFilters()
+}
+
+function deleteCurrentView() {
+  if (!activeView.value) return
+  if (!window.confirm(`确认删除筛选视图「${activeView.value}」？`)) return
+  views.value = views.value.filter((item) => item.name !== activeView.value)
+  persistViews()
+  activeView.value = ''
+  notice.value = '筛选视图已删除'
 }
 
 function initFromQuery() {
@@ -914,7 +1113,36 @@ async function updateStatus(order, nextStatus) {
   }
 }
 
-async function exportCsv(ids = null) {
+function openExport(ids = null) {
+  if (isRangeInvalid()) {
+    error.value = '开始日期不能晚于结束日期'
+    return
+  }
+  exportTargetIds.value = Array.isArray(ids) && ids.length ? [...ids] : null
+  exportFields.value = exportColumnOptions.map((col) => col.key)
+  exportOpen.value = true
+}
+
+function selectAllExportFields() {
+  exportFields.value = exportColumnOptions.map((col) => col.key)
+}
+
+function clearExportFields() {
+  exportFields.value = []
+}
+
+async function submitExport() {
+  if (!exportFields.value.length) {
+    error.value = '请至少选择一个导出字段'
+    return
+  }
+  const ids = exportTargetIds.value
+  const fields = [...exportFields.value]
+  exportOpen.value = false
+  await exportCsv(ids, fields)
+}
+
+async function exportCsv(ids = null, fields = null) {
   if (isRangeInvalid()) {
     error.value = '开始日期不能晚于结束日期'
     return
@@ -925,6 +1153,7 @@ async function exportCsv(ids = null) {
   try {
     const params = { sort: sort.value, ...filterParams() }
     if (selected.length) params.ids = selected.join(',')
+    if (Array.isArray(fields) && fields.length) params.fields = fields.join(',')
     const { data } = await api.get('/api/admin/orders/export', {
       params,
       responseType: 'blob'
@@ -1511,6 +1740,50 @@ async function toggleUrgent(order) {
   await saveTags(order, order.tags || [], !order.urgent)
 }
 
+async function toggleAudit(orderId) {
+  if (auditOpen.value[orderId]) {
+    auditOpen.value = { ...auditOpen.value, [orderId]: false }
+    return
+  }
+  auditOpen.value = { ...auditOpen.value, [orderId]: true }
+  if (auditLogs.value[orderId]) return
+  auditLoading.value = { ...auditLoading.value, [orderId]: true }
+  try {
+    const { data } = await api.get(`/api/admin/orders/${orderId}/audit`)
+    auditLogs.value = { ...auditLogs.value, [orderId]: Array.isArray(data) ? data : [] }
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载操作日志失败'
+    auditOpen.value = { ...auditOpen.value, [orderId]: false }
+  } finally {
+    auditLoading.value = { ...auditLoading.value, [orderId]: false }
+  }
+}
+
+async function openProfile(name) {
+  profileName.value = name
+  profileOpen.value = true
+  profileLoading.value = true
+  profile.value = null
+  error.value = ''
+  try {
+    const { data } = await api.get('/api/admin/orders/customer-profile', { params: { name } })
+    profile.value = data
+  } catch (e) {
+    if (e?.response?.status === 401) {
+      router.replace('/admin')
+      return
+    }
+    error.value = e?.response?.data?.message || '加载顾客档案失败'
+    profileOpen.value = false
+  } finally {
+    profileLoading.value = false
+  }
+}
+
 async function fetchTagOptions() {
   try {
     const { data } = await api.get('/api/admin/orders/tags')
@@ -1716,6 +1989,8 @@ onMounted(() => {
   }
   window.addEventListener('haomei:unauthorized', onUnauthorized)
   loadAlertPrefs()
+  loadViews()
+  exportFields.value = exportColumnOptions.map((col) => col.key)
   store.connectRealtime('admin')
   initFromQuery()
   showAdvanced.value = Boolean(
@@ -2436,6 +2711,91 @@ tbody tr:hover {
   border-radius: 8px;
   font-size: 13px;
   text-align: center;
+}
+
+.view-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.view-select {
+  min-width: 110px;
+}
+
+.inline-btn {
+  margin-left: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.audit-panel {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: 150px 90px 1fr 90px;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: #334155;
+}
+
+.audit-time {
+  color: #64748b;
+}
+
+.audit-action {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.audit-detail {
+  word-break: break-all;
+}
+
+.export-hint {
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.export-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.export-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #111827;
+}
+
+.profile-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #334155;
+}
+
+.profile-summary b {
+  color: #0f172a;
 }
 
 @media (max-width: 720px) {

@@ -27,18 +27,21 @@
   - 支付对账：按支付方式汇总已收、退款与净收入，支持导出对账 CSV
   - 状态快捷标签与各状态订单数，一键切换筛选
   - 今天 / 近 7 天 / 近 30 天快捷筛选，筛选与分页状态同步到 URL，并记住最近一次筛选
+  - 自定义筛选视图：将当前筛选保存为命名视图，支持一键切换与删除
   - 筛选汇总（营业额、已支付单数、总单数、客单价）
   - 表头点击排序、首页 / 末页 / 页码跳转、每页条数切换
   - 单笔与批量「开始制作 / 完成 / 取消」，取消可填写原因，逐笔容错并汇总结果
   - 记录订单处理人，详情、小票与导出均可追溯
   - 支持「全选当前筛选结果」跨页批量处理未完成订单
   - 订单详情：菜品小计、合计、顾客备注、支付信息，以及下单 / 支付完成 / 完成时间线
+  - 操作审计日志：状态变更、退款、标签、归档等操作按时间倒序留痕，记录操作人
+  - 顾客消费档案：按顾客姓名聚合订单数、已支付单数、消费总额、客单价与常点菜品 TOP
   - 小票查看、单张打印与勾选订单批量打印，门店名称 / 地址 / 电话 / 页脚与是否打印明细可配置
   - 已支付订单支持退款与部分退款，记录退款金额、原因、操作人，展示可退余额与退款记录
   - 已完成 / 已取消订单可归档与恢复，列表可切换未归档 / 已归档 / 全部
   - 订单标签与加急：单笔编辑、批量追加标签、批量加急，加急订单优先展示
   - 新订单提示音与桌面通知，可在页面一键开关
-  - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码），支持仅导出勾选订单
+  - CSV 导出（流式写出，带 BOM，Excel 直接打开不乱码），支持仅导出勾选订单与自定义导出字段
   - WebSocket 实时刷新，适配移动端布局
 - 菜品管理：新增 / 编辑 / 删除、分类、大小份规格、图片上传
 - 前后端通过 WebSocket（STOMP / SockJS）实时同步菜单与订单
@@ -190,7 +193,9 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `PATCH /api/admin/orders/{id}/tags`、`POST /api/admin/orders/tags/batch` 单笔与批量标签 / 加急
 - `GET /api/admin/orders/summary` 筛选汇总
 - `GET /api/admin/orders/status-counts` 各状态订单数
-- `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单）
+- `GET /api/admin/orders/export` CSV 导出（流式，支持 `ids` 指定订单、`fields` 选择导出列）
+- `GET /api/admin/orders/{id}/audit` 订单操作审计日志
+- `GET /api/admin/orders/customer-profile?name=` 顾客消费档案
 - `GET /api/admin/orders/actionable-ids` 当前筛选下可批量操作的订单 ID
 - `GET /api/admin/orders/{id}/receipt` 管理员查看小票
 - `PATCH /api/admin/orders/{id}/status` 订单状态流转
