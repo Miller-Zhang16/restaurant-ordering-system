@@ -46,6 +46,7 @@ class OrderServiceStatusTransitionTest {
         orderService = new OrderService(
                 orderRepository,
                 mock(com.haomei.haomei.repository.OrderRefundRepository.class),
+                mock(com.haomei.haomei.repository.OrderAuditLogRepository.class),
                 dishRepository,
                 tableSessionRepository,
                 realtimeNotificationService,

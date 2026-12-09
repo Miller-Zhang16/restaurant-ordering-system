@@ -61,12 +61,16 @@ class CriticalFlowIntegrationTest {
     private com.haomei.haomei.repository.OrderRefundRepository orderRefundRepository;
 
     @Autowired
+    private com.haomei.haomei.repository.OrderAuditLogRepository orderAuditLogRepository;
+
+    @Autowired
     private PaymentExpiryJob paymentExpiryJob;
 
     @BeforeEach
     void cleanOrders() {
         // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
-        // 先清退款记录：SQLite 删除订单后可能复用主键，残留退款会串到新订单上
+        // 先清退款与审计记录：SQLite 删除订单后可能复用主键，残留记录会串到新订单上
+        orderAuditLogRepository.deleteAll();
         orderRefundRepository.deleteAll();
         orderRepository.deleteAll();
     }
@@ -987,6 +991,99 @@ class CriticalFlowIntegrationTest {
         assertEquals(0, new BigDecimal(wechatRow.get("refundedAmount").asText()).compareTo(new BigDecimal("1.00")));
         assertEquals(0, new BigDecimal(wechatRow.get("netAmount").asText())
                 .compareTo(paidAmount.subtract(new BigDecimal("1.00"))));
+    }
+
+    @Test
+    @DisplayName("后台操作会写入订单审计日志")
+    void adminOrderAuditLog() throws Exception {
+        String token = adminToken();
+        long orderId = createOrder(tableToken(4), "it-audit-order");
+
+        mvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELLED\",\"cancelReason\":\"顾客改约\"}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        mvc.perform(patch("/api/admin/orders/" + orderId + "/tags")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tags\":[\"VIP\"]}")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        String body = mvc.perform(get("/api/admin/orders/" + orderId + "/audit")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode logs = objectMapper.readTree(body);
+        assertTrue(logs.size() >= 2);
+        boolean statusLogged = false;
+        boolean tagLogged = false;
+        for (JsonNode log : logs) {
+            if ("STATUS_CHANGE".equals(log.get("action").asText())) {
+                statusLogged = true;
+                assertTrue(log.get("detail").asText().contains("已取消"));
+                assertEquals("admin", log.get("operator").asText());
+            }
+            if ("TAGS".equals(log.get("action").asText())) {
+                tagLogged = true;
+                assertTrue(log.get("detail").asText().contains("VIP"));
+            }
+        }
+        assertTrue(statusLogged);
+        assertTrue(tagLogged);
+    }
+
+    @Test
+    @DisplayName("顾客消费档案按姓名聚合消费数据")
+    void customerProfileAggregatesOrders() throws Exception {
+        String token = adminToken();
+        String tableToken = tableToken(5);
+        long orderId = createOrder(tableToken, "it-profile-order");
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        order.setCustomerName("张三");
+        orderRepository.save(order);
+
+        JsonNode started = startPay(orderId, tableToken);
+        JsonNode paid = confirmPay(orderId, tableToken, started.get("paymentAttemptId").asText(), true);
+        BigDecimal paidAmount = new BigDecimal(paid.get("amount").asText());
+
+        String body = mvc.perform(get("/api/admin/orders/customer-profile")
+                        .param("name", "张三")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode profile = objectMapper.readTree(body);
+        assertEquals("张三", profile.get("customerName").asText());
+        assertEquals(1, profile.get("orderCount").asLong());
+        assertEquals(1, profile.get("paidOrderCount").asLong());
+        assertEquals(0, new BigDecimal(profile.get("totalAmount").asText()).compareTo(paidAmount));
+        assertEquals(1, profile.get("topDishes").size());
+        assertFalse(profile.get("lastOrderAt").isNull());
+    }
+
+    @Test
+    @DisplayName("CSV 导出支持按字段选择列")
+    void adminOrderExportSelectedFields() throws Exception {
+        String token = adminToken();
+        long orderId = createOrder(tableToken(6), "it-export-fields");
+
+        String csv = mvc.perform(get("/api/admin/orders/export")
+                        .param("keyword", String.valueOf(orderId))
+                        .param("fields", "id,tableNo")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        String[] lines = csv.split("\n");
+        assertEquals("\uFEFF订单号,桌号", lines[0]);
+        assertTrue(lines[1].startsWith(orderId + ","));
     }
 
     private JsonNode adminReceipt(String token, long orderId) throws Exception {

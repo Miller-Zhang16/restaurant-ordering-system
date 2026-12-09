@@ -141,6 +141,7 @@ public class AdminOrderController {
             @RequestParam(required = false) String tag,
             @RequestParam(required = false) Boolean urgent,
             @RequestParam(required = false) List<Long> ids,
+            @RequestParam(required = false) List<String> fields,
             HttpServletResponse response
     ) throws IOException {
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"orders.csv\"");
@@ -148,7 +149,7 @@ public class AdminOrderController {
         orderService.exportOrdersCsv(
                 filters(status, paymentStatus, keyword, from, to, archived,
                         paymentMethod, minAmount, maxAmount, minDiners, maxDiners, tag, urgent),
-                sort, ids, response.getOutputStream());
+                sort, ids, fields, response.getOutputStream());
     }
 
     @GetMapping("/report")
@@ -198,6 +199,16 @@ public class AdminOrderController {
         return orderService.listTags();
     }
 
+    @GetMapping("/customer-profile")
+    public com.haomei.haomei.dto.CustomerProfileResponse customerProfile(@RequestParam String name) {
+        return orderService.getCustomerProfile(name);
+    }
+
+    @GetMapping("/{id}/audit")
+    public List<com.haomei.haomei.dto.OrderAuditLogResponse> auditLogs(@PathVariable Long id) {
+        return orderService.listAuditLogs(id);
+    }
+
     @GetMapping("/table/{tableNo}")
     public PageResponse<OrderResponse> listByTable(
             @PathVariable Integer tableNo,
@@ -225,13 +236,22 @@ public class AdminOrderController {
     }
 
     @PatchMapping("/{id}/tags")
-    public OrderResponse updateTags(@PathVariable Long id, @Valid @RequestBody OrderTagsUpdateRequest req) {
-        return orderService.updateTags(id, req);
+    public OrderResponse updateTags(
+            @PathVariable Long id,
+            @Valid @RequestBody OrderTagsUpdateRequest req,
+            Principal principal
+    ) {
+        String operator = principal == null ? null : principal.getName();
+        return orderService.updateTags(id, req, operator);
     }
 
     @PostMapping("/tags/batch")
-    public Map<String, Integer> batchTags(@Valid @RequestBody OrderTagsBatchRequest req) {
-        return Map.of("updated", orderService.batchUpdateTags(req));
+    public Map<String, Integer> batchTags(
+            @Valid @RequestBody OrderTagsBatchRequest req,
+            Principal principal
+    ) {
+        String operator = principal == null ? null : principal.getName();
+        return Map.of("updated", orderService.batchUpdateTags(req, operator));
     }
 
     @GetMapping("/{id}/refunds")
@@ -250,8 +270,9 @@ public class AdminOrderController {
     }
 
     @PostMapping("/archive")
-    public Map<String, Integer> archive(@RequestBody OrderArchiveRequest req) {
-        return Map.of("updated", orderService.updateArchive(req));
+    public Map<String, Integer> archive(@RequestBody OrderArchiveRequest req, Principal principal) {
+        String operator = principal == null ? null : principal.getName();
+        return Map.of("updated", orderService.updateArchive(req, operator));
     }
 
     private AdminOrderFilters filters(

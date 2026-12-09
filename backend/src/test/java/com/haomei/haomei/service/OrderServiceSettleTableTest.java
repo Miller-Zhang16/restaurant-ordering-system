@@ -33,6 +33,7 @@ class OrderServiceSettleTableTest {
         OrderService orderService = new OrderService(
                 orderRepository,
                 mock(com.haomei.haomei.repository.OrderRefundRepository.class),
+                mock(com.haomei.haomei.repository.OrderAuditLogRepository.class),
                 mock(DishRepository.class),
                 mock(TableSessionRepository.class),
                 realtime,

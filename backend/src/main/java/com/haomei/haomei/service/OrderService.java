@@ -1,7 +1,9 @@
 package com.haomei.haomei.service;
 
 import com.haomei.haomei.dto.AdminOrderFilters;
+import com.haomei.haomei.dto.CustomerProfileResponse;
 import com.haomei.haomei.dto.OrderArchiveRequest;
+import com.haomei.haomei.dto.OrderAuditLogResponse;
 import com.haomei.haomei.dto.OrderCreateRequest;
 import com.haomei.haomei.dto.OrderItemCreateRequest;
 import com.haomei.haomei.dto.OrderItemResponse;
@@ -17,12 +19,14 @@ import com.haomei.haomei.dto.PageResponse;
 import com.haomei.haomei.dto.TableBillPayFailure;
 import com.haomei.haomei.dto.TableBillPayResult;
 import com.haomei.haomei.repository.DishRepository;
+import com.haomei.haomei.repository.OrderAuditLogRepository;
 import com.haomei.haomei.repository.OrderRefundRepository;
 import com.haomei.haomei.repository.OrderRepository;
 import com.haomei.haomei.repository.TableSessionRepository;
 import com.haomei.haomei.entity.Dish;
 import com.haomei.haomei.entity.DishPortionOption;
 import com.haomei.haomei.entity.Order;
+import com.haomei.haomei.entity.OrderAuditLog;
 import com.haomei.haomei.entity.OrderItem;
 import com.haomei.haomei.entity.OrderRefund;
 import com.haomei.haomei.entity.OrderStatus;
@@ -84,6 +88,7 @@ public class OrderService {
 
     private final OrderRepository orderRepository;
     private final OrderRefundRepository orderRefundRepository;
+    private final OrderAuditLogRepository orderAuditLogRepository;
     private final DishRepository dishRepository;
     private final TableSessionRepository tableSessionRepository;
     private final RealtimeNotificationService realtimeNotificationService;
@@ -93,6 +98,7 @@ public class OrderService {
     public OrderService(
             OrderRepository orderRepository,
             OrderRefundRepository orderRefundRepository,
+            OrderAuditLogRepository orderAuditLogRepository,
             DishRepository dishRepository,
             TableSessionRepository tableSessionRepository,
             RealtimeNotificationService realtimeNotificationService,
@@ -101,6 +107,7 @@ public class OrderService {
     ) {
         this.orderRepository = orderRepository;
         this.orderRefundRepository = orderRefundRepository;
+        this.orderAuditLogRepository = orderAuditLogRepository;
         this.dishRepository = dishRepository;
         this.tableSessionRepository = tableSessionRepository;
         this.realtimeNotificationService = realtimeNotificationService;
@@ -394,16 +401,22 @@ public class OrderService {
         return entityManager.createQuery(query).getResultList();
     }
 
+    private record ExportColumn(String key, String header, java.util.function.Function<Object[], Object> value) {
+    }
+
     @Transactional(readOnly = true)
     public void exportOrdersCsv(
-            AdminOrderFilters filters, String sortOpt, List<Long> ids, OutputStream output)
+            AdminOrderFilters filters, String sortOpt, List<Long> ids, List<String> fields, OutputStream output)
             throws IOException {
-        // 先完成筛选与排序校验，避免写出一半响应后才报错
+        // 先完成筛选、排序与字段校验，避免写出一半响应后才报错
         Specification<Order> spec = buildAdminOrderSpec(filters);
         if (ids != null && !ids.isEmpty()) {
             spec = spec.and((root, query, cb) -> root.get("id").in(ids));
         }
         Sort sort = buildOrderSort(sortOpt);
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                .withZone(ZoneId.systemDefault());
+        List<ExportColumn> columns = resolveExportColumns(fields, formatter);
 
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
         CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
@@ -421,7 +434,11 @@ public class OrderService {
                 root.get("remark"),
                 root.get("cancelReason"),
                 root.get("handledBy"),
-                root.get("refundedAmount"));
+                root.get("refundedAmount"),
+                root.get("tags"),
+                root.get("urgent"),
+                root.get("paidAt"),
+                root.get("completedAt"));
         query.where(spec.toPredicate(root, query, cb));
 
         List<jakarta.persistence.criteria.Order> criteriaOrders = new ArrayList<>();
@@ -435,10 +452,9 @@ public class OrderService {
         Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
         // BOM 便于 Excel 正确识别 UTF-8 中文
         writer.write('\uFEFF');
-        writer.write("订单号,桌号,下单时间,人数,金额(元),支付状态,订单状态,支付方式,顾客姓名,备注,取消原因,操作人,退款金额(元)\n");
+        writer.write(columns.stream().map(ExportColumn::header).collect(Collectors.joining(",")));
+        writer.write('\n');
 
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-                .withZone(ZoneId.systemDefault());
         StringBuilder line = new StringBuilder(128);
         // 逐行读取、逐行写出，避免把全部订单（或整份 CSV）放进内存
         try (var rows = entityManager.createQuery(query).getResultStream()) {
@@ -446,23 +462,76 @@ public class OrderService {
             while (iterator.hasNext()) {
                 Object[] row = iterator.next();
                 line.setLength(0);
-                line.append(csv(row[0])).append(',')
-                        .append(csv(row[1])).append(',')
-                        .append(csv(formatter.format((Instant) row[2]))).append(',')
-                        .append(csv(row[3])).append(',')
-                        .append(csv(row[4] == null ? null : ((BigDecimal) row[4]).toPlainString())).append(',')
-                        .append(csv(paymentStatusLabel((PaymentStatus) row[5]))).append(',')
-                        .append(csv(orderStatusLabel((OrderStatus) row[6]))).append(',')
-                        .append(csv(row[7])).append(',')
-                        .append(csv(row[8])).append(',')
-                        .append(csv(row[9])).append(',')
-                        .append(csv(row[10])).append(',')
-                        .append(csv(row[11])).append(',')
-                        .append(csv(row[12] == null ? null : ((BigDecimal) row[12]).toPlainString())).append('\n');
-                writer.write(line.toString());
+                for (int i = 0; i < columns.size(); i++) {
+                    if (i > 0) {
+                        line.append(',');
+                    }
+                    line.append(csv(columns.get(i).value().apply(row)));
+                }
+                writer.write(line.append('\n').toString());
             }
         }
         writer.flush();
+    }
+
+    private List<ExportColumn> resolveExportColumns(List<String> fields, DateTimeFormatter formatter) {
+        List<ExportColumn> all = exportColumns(formatter);
+        if (fields == null || fields.isEmpty()) {
+            return all;
+        }
+        Set<String> requested = new LinkedHashSet<>();
+        for (String raw : fields) {
+            if (raw == null) {
+                continue;
+            }
+            for (String part : raw.split(",")) {
+                String key = part.trim().toLowerCase(Locale.ROOT);
+                if (!key.isEmpty()) {
+                    requested.add(key);
+                }
+            }
+        }
+        if (requested.isEmpty()) {
+            return all;
+        }
+        Set<String> supported = all.stream()
+                .map(column -> column.key().toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        for (String key : requested) {
+            if (!supported.contains(key)) {
+                throw new IllegalArgumentException("不支持的导出字段: " + key);
+            }
+        }
+        // 按固定列顺序输出，保证导出结果稳定
+        return all.stream()
+                .filter(column -> requested.contains(column.key().toLowerCase(Locale.ROOT)))
+                .toList();
+    }
+
+    private List<ExportColumn> exportColumns(DateTimeFormatter formatter) {
+        return List.of(
+                new ExportColumn("id", "订单号", row -> row[0]),
+                new ExportColumn("tableNo", "桌号", row -> row[1]),
+                new ExportColumn("createdAt", "下单时间", row -> formatter.format((Instant) row[2])),
+                new ExportColumn("diners", "人数", row -> row[3]),
+                new ExportColumn("amount", "金额(元)", row -> money(row[4])),
+                new ExportColumn("paymentStatus", "支付状态", row -> paymentStatusLabel((PaymentStatus) row[5])),
+                new ExportColumn("status", "订单状态", row -> orderStatusLabel((OrderStatus) row[6])),
+                new ExportColumn("paymentMethod", "支付方式", row -> row[7]),
+                new ExportColumn("customerName", "顾客姓名", row -> row[8]),
+                new ExportColumn("remark", "备注", row -> row[9]),
+                new ExportColumn("cancelReason", "取消原因", row -> row[10]),
+                new ExportColumn("handledBy", "操作人", row -> row[11]),
+                new ExportColumn("refundedAmount", "退款金额(元)", row -> money(row[12])),
+                new ExportColumn("tags", "标签", row -> String.join("、", tagsToList((String) row[13]))),
+                new ExportColumn("urgent", "加急", row -> Boolean.TRUE.equals(row[14]) ? "是" : "否"),
+                new ExportColumn("paidAt", "支付时间", row -> row[15] == null ? null : formatter.format((Instant) row[15])),
+                new ExportColumn("completedAt", "完成时间", row -> row[16] == null ? null : formatter.format((Instant) row[16]))
+        );
+    }
+
+    private String money(Object value) {
+        return value == null ? null : ((BigDecimal) value).toPlainString();
     }
 
     @Transactional(readOnly = true)
@@ -694,7 +763,8 @@ public class OrderService {
         if (status == order.getStatus()) {
             return toResponse(order);
         }
-        Set<OrderStatus> allowed = ADMIN_TRANSITIONS.getOrDefault(order.getStatus(), Set.of());
+        OrderStatus previousStatus = order.getStatus();
+        Set<OrderStatus> allowed = ADMIN_TRANSITIONS.getOrDefault(previousStatus, Set.of());
         if (!allowed.contains(status)) {
             throw new IllegalArgumentException("不允许从 " + order.getStatus() + " 变更为 " + status);
         }
@@ -709,6 +779,12 @@ public class OrderService {
         }
         order.setStatus(status);
         Order saved = orderRepository.save(order);
+
+        String detail = orderStatusLabel(previousStatus) + " → " + orderStatusLabel(status);
+        if (status == OrderStatus.CANCELLED && saved.getCancelReason() != null) {
+            detail += "，原因：" + saved.getCancelReason();
+        }
+        recordAudit(saved.getId(), "STATUS_CHANGE", detail, operator);
 
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
@@ -754,6 +830,10 @@ public class OrderService {
         order.setRefundedAmount(order.getRefundedAmount().add(amount));
         Order savedOrder = orderRepository.save(order);
 
+        String detail = "退款 ¥ " + amount.toPlainString()
+                + (savedRefund.getReason() == null ? "" : "，原因：" + savedRefund.getReason());
+        recordAudit(savedOrder.getId(), "REFUND", detail, operator);
+
         // 推送订单变更，让后台列表上的已退款金额实时更新
         OrderResponse resp = toResponse(savedOrder);
         realtimeNotificationService.broadcastOrderUpdate(toWs(savedOrder, resp));
@@ -767,6 +847,11 @@ public class OrderService {
      */
     @Transactional
     public int updateArchive(OrderArchiveRequest req) {
+        return updateArchive(req, null);
+    }
+
+    @Transactional
+    public int updateArchive(OrderArchiveRequest req, String operator) {
         boolean archived = req.archived() == null || req.archived();
         Specification<Order> spec = buildAdminOrderSpec(new AdminOrderFilters(
                         req.status(), req.paymentStatus(), req.keyword(), req.from(), req.to(), "all",
@@ -793,7 +878,17 @@ public class OrderService {
         update.set("archived", archived);
         update.set("archivedAt", archived ? Instant.now() : null);
         update.where(updateRoot.get("id").in(ids));
-        return entityManager.createQuery(update).executeUpdate();
+        int updated = entityManager.createQuery(update).executeUpdate();
+        if (updated > 0) {
+            String action = archived ? "ARCHIVE" : "RESTORE";
+            String detail = archived ? "订单已归档" : "订单已恢复归档";
+            List<OrderAuditLog> logs = new ArrayList<>(ids.size());
+            for (Long id : ids) {
+                logs.add(buildAuditLog(id, action, detail, operator));
+            }
+            orderAuditLogRepository.saveAll(logs);
+        }
+        return updated;
     }
 
     @Transactional(readOnly = true)
@@ -811,6 +906,11 @@ public class OrderService {
 
     @Transactional
     public OrderResponse updateTags(Long id, OrderTagsUpdateRequest req) {
+        return updateTags(id, req, null);
+    }
+
+    @Transactional
+    public OrderResponse updateTags(Long id, OrderTagsUpdateRequest req, String operator) {
         Order order = orderRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Order not found: " + id));
         if (req.tags() != null) {
@@ -820,6 +920,16 @@ public class OrderService {
             order.setUrgent(req.urgent());
         }
         Order saved = orderRepository.save(order);
+        if (req.tags() != null) {
+            List<String> tags = tagsToList(saved.getTags());
+            String detail = "标签：" + (tags.isEmpty() ? "无" : String.join("、", tags));
+            if (req.urgent() != null) {
+                detail += "；加急：" + (saved.isUrgent() ? "是" : "否");
+            }
+            recordAudit(saved.getId(), "TAGS", detail, operator);
+        } else if (req.urgent() != null) {
+            recordAudit(saved.getId(), "URGENT", saved.isUrgent() ? "标记加急" : "取消加急", operator);
+        }
         OrderResponse resp = toResponse(saved);
         realtimeNotificationService.broadcastOrderUpdate(toWs(saved, resp));
         return resp;
@@ -827,11 +937,17 @@ public class OrderService {
 
     @Transactional
     public int batchUpdateTags(OrderTagsBatchRequest req) {
+        return batchUpdateTags(req, null);
+    }
+
+    @Transactional
+    public int batchUpdateTags(OrderTagsBatchRequest req, String operator) {
         String addTag = normalizeTag(req.addTag());
         if (addTag == null && req.urgent() == null) {
             return 0;
         }
         int updated = 0;
+        List<OrderAuditLog> logs = new ArrayList<>();
         for (Long id : req.ids()) {
             Optional<Order> found = orderRepository.findById(id);
             if (found.isEmpty()) {
@@ -849,7 +965,15 @@ public class OrderService {
                 order.setUrgent(req.urgent());
             }
             orderRepository.save(order);
+            if (addTag != null) {
+                logs.add(buildAuditLog(id, "TAGS", "批量追加标签：" + addTag, operator));
+            } else {
+                logs.add(buildAuditLog(id, "URGENT", req.urgent() ? "批量标记加急" : "批量取消加急", operator));
+            }
             updated++;
+        }
+        if (!logs.isEmpty()) {
+            orderAuditLogRepository.saveAll(logs);
         }
         return updated;
     }
@@ -944,6 +1068,122 @@ public class OrderService {
                 scaleAmount(totalPaid),
                 scaleAmount(totalRefunded),
                 scaleAmount(totalPaid.subtract(totalRefunded)));
+    }
+
+    /**
+     * 查询订单操作审计日志（时间倒序）。
+     */
+    @Transactional(readOnly = true)
+    public List<OrderAuditLogResponse> listAuditLogs(Long orderId) {
+        if (!orderRepository.existsById(orderId)) {
+            throw new IllegalArgumentException("Order not found: " + orderId);
+        }
+        return orderAuditLogRepository.findByOrderIdOrderByCreatedAtDescIdDesc(orderId).stream()
+                .map(log -> new OrderAuditLogResponse(
+                        log.getId(),
+                        log.getOrderId(),
+                        log.getAction(),
+                        auditActionLabel(log.getAction()),
+                        log.getDetail(),
+                        log.getOperator(),
+                        log.getCreatedAt()))
+                .toList();
+    }
+
+    /**
+     * 顾客消费档案：按顾客姓名统计订单数、消费金额与常点菜品。
+     */
+    @Transactional(readOnly = true)
+    public CustomerProfileResponse getCustomerProfile(String name) {
+        String customerName = name == null ? "" : name.trim();
+        if (customerName.isEmpty()) {
+            throw new IllegalArgumentException("顾客姓名不能为空");
+        }
+        Specification<Order> spec = (root, query, cb) -> cb.equal(root.get("customerName"), customerName);
+
+        long orderCount = orderRepository.count(spec);
+        long paidOrderCount = orderRepository.count(
+                spec.and((root, query, cb) -> cb.isTrue(root.get("paid"))));
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+
+        CriteriaQuery<Object[]> aggQuery = cb.createQuery(Object[].class);
+        Root<Order> aggRoot = aggQuery.from(Order.class);
+        aggQuery.multiselect(cb.min(aggRoot.get("createdAt")), cb.max(aggRoot.get("createdAt")));
+        aggQuery.where(spec.toPredicate(aggRoot, aggQuery, cb));
+        Object[] range = entityManager.createQuery(aggQuery).getSingleResult();
+        Instant firstOrderAt = (Instant) range[0];
+        Instant lastOrderAt = (Instant) range[1];
+
+        CriteriaQuery<Object[]> paidQuery = cb.createQuery(Object[].class);
+        Root<Order> paidRoot = paidQuery.from(Order.class);
+        paidQuery.multiselect(
+                cb.coalesce(cb.sum(paidRoot.get("amount")), BigDecimal.ZERO),
+                cb.coalesce(cb.sum(paidRoot.get("refundedAmount")), BigDecimal.ZERO));
+        paidQuery.where(spec.and((root, query, c) -> c.isTrue(root.get("paid")))
+                .toPredicate(paidRoot, paidQuery, cb));
+        Object[] paidAgg = entityManager.createQuery(paidQuery).getSingleResult();
+        BigDecimal totalAmount = scaleAmount(paidAgg[0]);
+        BigDecimal refundedAmount = scaleAmount(paidAgg[1]);
+        BigDecimal average = paidOrderCount == 0
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : totalAmount.divide(BigDecimal.valueOf(paidOrderCount), 2, RoundingMode.HALF_UP);
+
+        CriteriaQuery<Object[]> dishQuery = cb.createQuery(Object[].class);
+        Root<Order> dishRoot = dishQuery.from(Order.class);
+        Join<Order, OrderItem> item = dishRoot.join("items");
+        dishQuery.multiselect(
+                item.get("dishName"),
+                cb.sum(item.get("quantity")),
+                cb.sum(item.get("totalPrice")));
+        dishQuery.where(spec.toPredicate(dishRoot, dishQuery, cb));
+        dishQuery.groupBy(item.get("dishName"));
+        dishQuery.orderBy(cb.desc(cb.sum(item.get("quantity"))), cb.asc(item.get("dishName")));
+        List<CustomerProfileResponse.DishPreference> topDishes = new ArrayList<>();
+        for (Object[] row : entityManager.createQuery(dishQuery).setMaxResults(5).getResultList()) {
+            topDishes.add(new CustomerProfileResponse.DishPreference(
+                    (String) row[0],
+                    row[1] == null ? 0L : ((Number) row[1]).longValue(),
+                    scaleAmount(row[2])));
+        }
+
+        return new CustomerProfileResponse(
+                customerName, orderCount, paidOrderCount, totalAmount, refundedAmount, average,
+                firstOrderAt, lastOrderAt, topDishes);
+    }
+
+    private void recordAudit(Long orderId, String action, String detail, String operator) {
+        orderAuditLogRepository.save(buildAuditLog(orderId, action, detail, operator));
+    }
+
+    private OrderAuditLog buildAuditLog(Long orderId, String action, String detail, String operator) {
+        OrderAuditLog log = new OrderAuditLog();
+        log.setOrderId(orderId);
+        log.setAction(action);
+        if (detail != null) {
+            String trimmed = detail.trim();
+            log.setDetail(trimmed.length() > 500 ? trimmed.substring(0, 500) : trimmed);
+        }
+        if (operator != null && !operator.isBlank()) {
+            log.setOperator(operator.trim());
+        }
+        log.setCreatedAt(Instant.now());
+        return log;
+    }
+
+    private String auditActionLabel(String action) {
+        if (action == null) {
+            return "操作";
+        }
+        return switch (action) {
+            case "STATUS_CHANGE" -> "状态变更";
+            case "REFUND" -> "退款";
+            case "TAGS" -> "标签变更";
+            case "URGENT" -> "加急标记";
+            case "ARCHIVE" -> "归档";
+            case "RESTORE" -> "恢复归档";
+            default -> action;
+        };
     }
 
     private BigDecimal scaleAmount(Object value) {
