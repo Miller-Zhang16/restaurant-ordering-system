@@ -4,6 +4,18 @@
 
 面向餐厅堂食场景的扫码点餐系统，包含顾客端 H5、后台管理 Web 与实时订单通知。顾客扫码进入桌台后自助点餐、模拟支付；商家可管理菜品与桌台、查看经营统计，并在订单历史中完成筛选、批量处理、小票查看与导出。
 
+## 在线演示
+
+> 以下地址由本机临时隧道提供，仅在演示进程运行期间有效，可能随时失效；长期访问请参考文末 Docker 部署章节自行部署。
+
+- 顾客点餐：https://glucose-sponsorship-glen-film.trycloudflare.com/
+- 排队取号：https://glucose-sponsorship-glen-film.trycloudflare.com/queue
+- 后台管理：https://glucose-sponsorship-glen-film.trycloudflare.com/admin
+- 后厨看板：https://glucose-sponsorship-glen-film.trycloudflare.com/admin/kds
+- 排队叫号：https://glucose-sponsorship-glen-film.trycloudflare.com/admin/queue
+
+后台演示账号请向维护者获取，请勿在演示环境录入真实经营数据。
+
 ## 功能特性
 
 ### 顾客端（H5）
