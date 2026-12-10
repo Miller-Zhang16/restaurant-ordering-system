@@ -47,6 +47,7 @@
 - 账号与角色：多管理员账号、店长 / 收银 / 后厨角色、登录失败锁定与登录日志
 - 会员档案：下单可填手机号，支付成功后自动建档，累计消费金额、订单数与积分（1 元 = 1 积分）
 - 发票信息：下单可选填发票抬头与税号，随订单保存并在后台详情、小票与导出中展示
+- 排队叫号：顾客在 `/queue` 取号并查看进度，后台 `/admin/queue` 叫号、入座、取消，自动轮询刷新
 - 营销：优惠券（满减 / 折扣、有效期与发放量），会员积分抵扣（100 积分 = 1 元，最多抵订单金额 50%）
 - 经营报表：按日 / 月汇总营业额、退款、成本与毛利，支持 Excel 导出，菜品可维护成本价
 - 堂食流程：按明细数量拆单、预结单打印、并桌 / 转台
@@ -191,6 +192,7 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `POST /api/orders/{id}/pay/cancel` 取消支付
 - `GET /api/orders/{id}/receipt?tableToken=...` 顾客小票
 - `GET /api/tables/bill?tableToken=...` / `POST /api/tables/bill/pay` 桌台合并结账
+- `POST /api/queue` 取号、`GET /api/queue/{id}` 查询排队状态（公开）
 
 ### 管理接口（需 `Authorization: Bearer <token>`）
 
@@ -215,6 +217,7 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 - `POST /api/admin/orders/{id}/split` 拆单（按明细数量拆出新订单）
 - `GET /api/admin/orders/{id}/prebill` 预结单
 - `GET /api/admin/coupons`、`POST /api/admin/coupons`、`PUT /api/admin/coupons/{id}`、`DELETE /api/admin/coupons/{id}` 优惠券管理（仅店长）
+- `GET /api/admin/queue`、`POST /api/admin/queue/{id}/call|seat|cancel` 排队叫号（店长 / 收银）
 - `GET /api/members/points?phone=` 顾客积分查询
 - `GET /api/admin/reports/business?granularity=day|month&from=&to=` 经营报表（营业额 / 退款 / 成本 / 毛利）
 - `GET /api/admin/reports/business/export` 经营报表 Excel 导出

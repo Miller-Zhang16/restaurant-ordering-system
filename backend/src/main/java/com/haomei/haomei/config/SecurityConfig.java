@@ -68,6 +68,7 @@ public class SecurityConfig {
                                 "/api/dishes/**",
                                 "/api/orders/**",
                                 "/api/tables/**",
+                                "/api/queue/**",
                                 "/api/members/**",
                                 "/api/images/**",
                                 "/swagger-ui/**",

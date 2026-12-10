@@ -75,6 +75,9 @@ class CriticalFlowIntegrationTest {
     @Autowired
     private com.haomei.haomei.repository.DishRepository dishRepository;
 
+    @Autowired
+    private com.haomei.haomei.repository.QueueTicketRepository queueTicketRepository;
+
     @BeforeEach
     void cleanOrders() {
         // 每个用例从空订单表开始，避免用例间互相影响（例如精确订单数断言）
@@ -83,6 +86,7 @@ class CriticalFlowIntegrationTest {
         orderRefundRepository.deleteAll();
         customerRepository.deleteAll();
         orderRepository.deleteAll();
+        queueTicketRepository.deleteAll();
         // 重置菜品库存与可售状态，避免库存用例影响后续用例
         for (Dish dish : dishRepository.findAll()) {
             if (dish.getStock() != null || !dish.isAvailable()) {
@@ -1441,6 +1445,37 @@ class CriticalFlowIntegrationTest {
         JsonNode node = objectMapper.readTree(resp);
         assertEquals("测试科技有限公司", node.get("invoiceTitle").asText());
         assertEquals("91310000TEST", node.get("invoiceTaxNo").asText());
+    }
+
+    @Test
+    @DisplayName("排队叫号：取号后可叫号并入座，终态不可再取消")
+    void queueTicketLifecycle() throws Exception {
+        String body = objectMapper.writeValueAsString(Map.of(
+                "name", "张三", "phone", "13800000000", "diners", 3));
+        String created = mvc.perform(post("/api/queue")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode ticket = objectMapper.readTree(created);
+        long id = ticket.get("id").asLong();
+        assertEquals("A001", ticket.get("ticketNo").asText());
+        assertEquals("WAITING", ticket.get("status").asText());
+
+        String token = adminToken();
+        mvc.perform(post("/api/admin/queue/" + id + "/call")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("CALLED"));
+
+        mvc.perform(post("/api/admin/queue/" + id + "/seat")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("SEATED"));
+
+        mvc.perform(post("/api/admin/queue/" + id + "/cancel")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
     }
 
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
