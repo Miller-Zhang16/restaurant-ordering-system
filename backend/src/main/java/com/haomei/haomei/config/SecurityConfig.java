@@ -65,6 +65,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(
                                 "/api/admin/login",
+                                "/",
+                                "/index.html",
+                                "/favicon.ico",
+                                "/assets/**",
+                                "/admin",
+                                "/admin/**",
+                                "/queue",
+                                "/receipt/**",
                                 "/api/dishes/**",
                                 "/api/orders/**",
                                 "/api/tables/**",

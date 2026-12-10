@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+README.md
+**/application-local.yml
+backend/target
+backend/data
+backend/uploads
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+.vscode
+.trae

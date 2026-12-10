@@ -1,0 +1,22 @@
+# 生产/容器环境配置：由 Dockerfile 设置 SPRING_PROFILES_ACTIVE=prod
+server:
+  port: ${PORT:8080}
+
+spring:
+  datasource:
+    url: jdbc:sqlite:${DB_PATH:/data/haomei.db}
+
+app:
+  images:
+    storageDir: ${IMAGE_DIR:/data/uploads}
+  cors:
+    # 同源部署时通常不需要跨域；如需单独前端域名，改成具体地址
+    allowedOrigins: ${APP_CORS_ALLOWED_ORIGINS:*}
+  site:
+    baseUrl: ${APP_SITE_BASE_URL:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus

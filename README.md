@@ -151,6 +151,28 @@ Vite 已配置代理：`/api`、`/ws` → `http://localhost:8081`。
 
 ## Docker 部署
 
+### 方式一：单容器（推荐用于云平台，含免费平台）
+
+根目录 `Dockerfile` 会在构建时打包前端，并由 Spring Boot 同时提供页面与 `/api`，只需一个容器和一个端口。
+
+```bash
+docker build -t haomei .
+docker run -d --name haomei -p 8080:8080 \
+  -v haomei-data:/data \
+  -e JWT_SECRET=请替换为至少32字节的随机字符串 \
+  -e ADMIN_PASSWORD=请替换为后台密码 \
+  haomei
+```
+
+访问 `http://localhost:8080`。
+
+- 数据（SQLite 与上传图片）都在容器内 `/data`，**必须挂载持久卷**，否则重新部署会丢失。
+- 生产配置见 `backend/src/main/resources/application-prod.yml`，支持 `PORT`、`DB_PATH`、`IMAGE_DIR` 环境变量。
+- 平台部署时：选择 Dockerfile 构建，暴露端口 8080，挂载 Volume 到 `/data`，配置 `JWT_SECRET`、`ADMIN_PASSWORD`。
+- 注意：部分免费平台（如 Render 免费实例）不提供持久盘，数据会在重启/重新部署后重置，适合演示，不适合正式经营。
+
+### 方式二：双容器（自建服务器）
+
 ```bash
 cp .env.example .env
 # 编辑 .env：修改 JWT_SECRET、ADMIN_PASSWORD、APP_SITE_BASE_URL、APP_CORS_ALLOWED_ORIGINS
