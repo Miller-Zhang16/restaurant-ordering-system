@@ -90,6 +90,7 @@
         >桌面通知：{{ desktopEnabled ? '开' : '关' }}</button>
         <RouterLink to="/admin/kds" class="link-btn">后厨看板</RouterLink>
         <RouterLink to="/admin/members" class="link-btn">会员档案</RouterLink>
+        <RouterLink to="/admin/queue" class="link-btn">排队叫号</RouterLink>
         <button class="small-btn" @click="openAuditLogs">审计日志</button>
         <RouterLink to="/admin" class="link-btn">返回后台</RouterLink>
       </div>

@@ -52,6 +52,18 @@ const router = createRouter({
       meta: { title: '好美味 · 系统维护' }
     },
     {
+      path: '/admin/queue',
+      name: 'admin-queue',
+      component: () => import('../pages/AdminQueuePage.vue'),
+      meta: { title: '好美味 · 排队叫号' }
+    },
+    {
+      path: '/queue',
+      name: 'queue',
+      component: () => import('../pages/QueuePage.vue'),
+      meta: { title: '好美味 · 排队取号' }
+    },
+    {
       path: '/receipt/:orderId',
       name: 'receipt',
       component: () => import('../pages/ReceiptPage.vue'),

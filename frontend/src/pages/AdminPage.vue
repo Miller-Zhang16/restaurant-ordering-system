@@ -33,6 +33,7 @@
         <RouterLink to="/admin/orders" class="switch-link">订单历史</RouterLink>
         <RouterLink to="/admin/kds" class="switch-link">后厨看板</RouterLink>
         <RouterLink to="/admin/members" class="switch-link">会员档案</RouterLink>
+        <RouterLink to="/admin/queue" class="switch-link">排队叫号</RouterLink>
         <RouterLink v-if="canManageUsers" to="/admin/users" class="switch-link">账号管理</RouterLink>
         <RouterLink v-if="canManageUsers" to="/admin/coupons" class="switch-link">优惠券</RouterLink>
         <RouterLink v-if="canManageUsers" to="/admin/system" class="switch-link">系统维护</RouterLink>

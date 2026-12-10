@@ -21,6 +21,7 @@
       <div class="tablebox">
         <div class="table-pill">桌号 {{ store.tableNo ?? '--' }}</div>
         <div class="diners-pill">人数 {{ store.diners ?? '--' }}</div>
+        <RouterLink to="/queue" class="queue-link">排队取号</RouterLink>
       </div>
       <div class="cat-title">分类</div>
       <div class="cat-scroll">
@@ -512,6 +513,13 @@ watch(
   color: #1e40af;
   background: #dbeafe;
 }
+.queue-link {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #b45309;
+  text-decoration: none;
+}
+.queue-link:hover { text-decoration: underline; }
 .table-no {
   font-weight: 800;
   font-size: 15px;
