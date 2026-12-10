@@ -168,6 +168,8 @@ export const useHaomeiStore = defineStore('haomei', {
         diners: this.diners,
         customerName: this.customerName,
         customerPhone: this.customerPhone,
+        invoiceTitle: options.invoiceTitle || undefined,
+        invoiceTaxNo: options.invoiceTaxNo || undefined,
         remark: this.remark,
         couponCode: options.couponCode || undefined,
         usePoints: !!options.usePoints,

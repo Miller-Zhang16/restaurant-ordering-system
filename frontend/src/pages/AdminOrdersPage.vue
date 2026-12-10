@@ -264,6 +264,9 @@
                     <button class="small-btn inline-btn" @click="openProfile(o.customerName)">消费档案</button>
                   </div>
                   <div v-if="o.remark" class="muted">备注：{{ o.remark }}</div>
+                  <div v-if="o.invoiceTitle" class="muted">
+                    发票：{{ o.invoiceTitle }}<span v-if="o.invoiceTaxNo">（{{ o.invoiceTaxNo }}）</span>
+                  </div>
                   <div class="pay-meta">
                     <span>支付方式：{{ payMethodLabel(o.paymentMethod) }}</span>
                     <span>支付状态：{{ paymentLabel(o.paymentStatus) }}</span>
@@ -353,6 +356,9 @@
             <span>桌号：{{ receipt.tableNo }}</span>
             <span>时间：{{ formatTime(receipt.createdAt) }}</span>
             <span v-if="receipt.customerName">顾客：{{ receipt.customerName }}</span>
+          <span v-if="receipt.invoiceTitle">
+            发票：{{ receipt.invoiceTitle }}<span v-if="receipt.invoiceTaxNo">（{{ receipt.invoiceTaxNo }}）</span>
+          </span>
             <span>人数：{{ receipt.diners }}</span>
           </div>
           <div v-if="storeSettings.showItems" class="receipt-items">
@@ -1350,6 +1356,7 @@ function buildReceiptsHtml(receipts) {
         <div class="meta">订单号：#${order.id}　桌号：${order.tableNo}　人数：${order.diners}</div>
         <div class="meta">时间：${escapeHtml(formatTime(order.createdAt))}</div>
         ${order.customerName ? `<div class="meta">顾客：${escapeHtml(order.customerName)}</div>` : ''}
+        ${order.invoiceTitle ? `<div class="meta">发票：${escapeHtml(order.invoiceTitle)}${order.invoiceTaxNo ? `（${escapeHtml(order.invoiceTaxNo)}）` : ''}</div>` : ''}
         ${s.showItems ? `<div class="items">${items}</div>` : ''}
         <div class="total">合计：¥ ${escapeHtml(order.amount)}</div>
         ${refundedAmount(order) > 0 ? `<div class="meta">已退款：¥ ${refundedAmount(order)}</div>` : ''}

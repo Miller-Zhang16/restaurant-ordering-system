@@ -88,6 +88,14 @@
           <label style="min-width:64px;">优惠券</label>
           <input v-model.trim="couponCode" placeholder="输入券码（可选）" />
         </div>
+        <div class="row">
+          <label style="min-width:64px;">发票抬头</label>
+          <input v-model.trim="invoiceTitle" maxlength="100" placeholder="选填，如公司名称" />
+        </div>
+        <div class="row" v-if="invoiceTitle">
+          <label style="min-width:64px;">税号</label>
+          <input v-model.trim="invoiceTaxNo" maxlength="50" placeholder="选填，纳税人识别号" />
+        </div>
         <label v-if="store.customerPhone" class="points-check">
           <input v-model="usePoints" type="checkbox" />
           使用积分抵扣（可用 {{ pointsBalance }} 分，最多抵扣订单金额的 50%）
@@ -190,6 +198,8 @@ const error = ref('')
 const paymentMethod = ref('WECHAT')
 const dinersInput = ref(2)
 const phoneInput = ref(store.customerPhone || '')
+const invoiceTitle = ref('')
+const invoiceTaxNo = ref('')
 const route = useRoute()
 
 const needDiners = computed(() => !store.diners)
@@ -353,7 +363,9 @@ async function pay() {
   try {
     const order = await store.createOrderFromCart({
       couponCode: couponCode.value,
-      usePoints: usePoints.value && pointsBalance.value > 0
+      usePoints: usePoints.value && pointsBalance.value > 0,
+      invoiceTitle: invoiceTitle.value,
+      invoiceTaxNo: invoiceTaxNo.value
     })
     paying.value = { show: true, orderId: order.id, loading: false, error: '' }
   } catch (e) {
