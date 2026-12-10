@@ -176,6 +176,8 @@ public class OrderService {
         order.setDiners(req.diners());
         order.setCustomerName(req.customerName());
         order.setCustomerPhone(req.customerPhone());
+        order.setInvoiceTitle(trimToLength(req.invoiceTitle(), 100));
+        order.setInvoiceTaxNo(trimToLength(req.invoiceTaxNo(), 50));
         order.setRemark(req.remark());
         order.setStatus(OrderStatus.WAIT_PAY);
         order.setCreatedAt(Instant.now());
@@ -1389,6 +1391,17 @@ public class OrderService {
         return log;
     }
 
+    private String trimToLength(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
+    }
+
     private BigDecimal scaleAmount(Object value) {
         if (value == null) {
             return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
@@ -1508,6 +1521,8 @@ public class OrderService {
                 order.getDiners(),
                 order.getCustomerName(),
                 order.getCustomerPhone(),
+                order.getInvoiceTitle(),
+                order.getInvoiceTaxNo(),
                 order.getRemark(),
                 order.getStatus().name(),
                 order.getCreatedAt(),

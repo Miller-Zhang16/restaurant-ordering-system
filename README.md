@@ -46,6 +46,7 @@
 - 后厨看板：待制作 / 制作中双列队列，催菜、开始制作、出餐，菜品一键沽清，桌台并桌 / 转台
 - 账号与角色：多管理员账号、店长 / 收银 / 后厨角色、登录失败锁定与登录日志
 - 会员档案：下单可填手机号，支付成功后自动建档，累计消费金额、订单数与积分（1 元 = 1 积分）
+- 发票信息：下单可选填发票抬头与税号，随订单保存并在后台详情、小票与导出中展示
 - 营销：优惠券（满减 / 折扣、有效期与发放量），会员积分抵扣（100 积分 = 1 元，最多抵订单金额 50%）
 - 经营报表：按日 / 月汇总营业额、退款、成本与毛利，支持 Excel 导出，菜品可维护成本价
 - 堂食流程：按明细数量拆单、预结单打印、并桌 / 转台
@@ -183,7 +184,7 @@ CI 位于 `.github/workflows/ci.yml`，包含三个任务：后端测试、前�
 
 - `GET /api/tables/resolve?token=...` 解析桌台
 - `GET /api/dishes` 菜品列表
-- `POST /api/orders` 创建订单（支持 `Idempotency-Key`）
+- `POST /api/orders` 创建订单（支持 `Idempotency-Key`；可选 `couponCode`、`usePoints`、`invoiceTitle`、`invoiceTaxNo`）
 - `GET /api/orders?tableToken=...` 本桌订单
 - `POST /api/orders/{id}/pay/start` 开始支付
 - `POST /api/orders/{id}/pay/confirm` 确认支付

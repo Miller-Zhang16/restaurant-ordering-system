@@ -11,6 +11,9 @@ public record OrderCreateRequest(
         @NotNull Integer diners,
         String customerName,
         String customerPhone,
+        // 选填：发票抬头与税号
+        String invoiceTitle,
+        String invoiceTaxNo,
         String remark,
         // 选填：优惠券码与是否使用会员积分抵扣
         String couponCode,

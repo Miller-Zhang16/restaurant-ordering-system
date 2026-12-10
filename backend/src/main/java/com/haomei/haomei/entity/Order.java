@@ -25,6 +25,11 @@ public class Order {
 
     private String customerPhone;
 
+    // 发票抬头与税号（选填）
+    private String invoiceTitle;
+
+    private String invoiceTaxNo;
+
     // 实付金额
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
@@ -117,6 +122,22 @@ public class Order {
 
     public void setCustomerPhone(String customerPhone) {
         this.customerPhone = customerPhone;
+    }
+
+    public String getInvoiceTitle() {
+        return invoiceTitle;
+    }
+
+    public void setInvoiceTitle(String invoiceTitle) {
+        this.invoiceTitle = invoiceTitle;
+    }
+
+    public String getInvoiceTaxNo() {
+        return invoiceTaxNo;
+    }
+
+    public void setInvoiceTaxNo(String invoiceTaxNo) {
+        this.invoiceTaxNo = invoiceTaxNo;
     }
 
     public Integer getTableNo() {

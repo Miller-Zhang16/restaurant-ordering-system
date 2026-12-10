@@ -10,6 +10,8 @@ public record OrderResponse(
         Integer diners,
         String customerName,
         String customerPhone,
+        String invoiceTitle,
+        String invoiceTaxNo,
         String remark,
         String status,
         Instant createdAt,

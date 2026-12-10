@@ -1422,6 +1422,27 @@ class CriticalFlowIntegrationTest {
         assertEquals(5, restored.getStock());
     }
 
+    @Test
+    @DisplayName("下单可携带发票抬头与税号")
+    void orderStoresInvoiceInfo() throws Exception {
+        String tableToken = tableToken(5);
+        String body = objectMapper.writeValueAsString(Map.of(
+                "tableToken", tableToken,
+                "diners", 2,
+                "invoiceTitle", " 测试科技有限公司 ",
+                "invoiceTaxNo", "91310000TEST",
+                "items", List.of(Map.of("dishId", firstDishId(), "portion", "SMALL", "quantity", 1))
+        ));
+        String resp = mvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().is2xxSuccessful())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode node = objectMapper.readTree(resp);
+        assertEquals("测试科技有限公司", node.get("invoiceTitle").asText());
+        assertEquals("91310000TEST", node.get("invoiceTaxNo").asText());
+    }
+
     private JsonNode startPay(long orderId, String tableToken) throws Exception {
         String body = mvc.perform(post("/api/orders/" + orderId + "/pay/start")
                         .contentType(MediaType.APPLICATION_JSON)
